@@ -515,7 +515,16 @@
       font-size: 11px;
       color: var(--muted);
     }
-    .slot-grade { font-weight: 700; color: #b45309; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .slot-grade {
+      font-weight: 700;
+      color: #b45309;
+      white-space: pre-line;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      line-height: 1.3;
+    }
     .matrix-table th, .matrix-table td {
       border: 1px solid #334155 !important;
       padding: 6px 8px;
@@ -1332,17 +1341,18 @@
           </div>
         </div>
 
-        <div class="sample-entry-grid-3">
-          <div class="form-group">
-            <label>Mác thép / Số mẻ nấu (tùy chọn)</label>
-            <input type="text" id="se-heat" placeholder="VD: WCB - Mẻ 05" />
-          </div>
+        <div class="form-group" style="margin-bottom:12px;">
+          <label>Mác thép / Số mẻ nấu (tùy chọn — nhấn Enter để xuống dòng nếu có nhiều loại)</label>
+          <textarea id="se-heat" rows="3" placeholder="VD:&#10;Bi 25 Molycop / 10&#10;Bi 50 Đại Phú / 2"></textarea>
+        </div>
+
+        <div class="sample-entry-grid-2">
           <div class="form-group">
             <label>Người nhập (tùy chọn)</label>
             <input type="text" id="se-operator" placeholder="VD: Nguyễn Văn A" />
           </div>
           <div class="form-group">
-            <label>Lượt xoay vòng</label>
+            <label>Lượt / Tờ xoay vòng</label>
             <input type="number" id="se-cycle" min="1" max="999" value="1" />
           </div>
         </div>
@@ -1510,6 +1520,31 @@
         <div style="display:flex; justify-content:flex-end; gap:8px;">
           <button class="btn btn-outline" onclick="SampleRack.closeDeleteConfirmModal()">Hủy</button>
           <button class="btn btn-danger" onclick="SampleRack.confirmDeleteLog()">🗑️ Xác Nhận Xóa</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL SANG TỜ MỚI (RESET SƠ ĐỒ) ==================== -->
+  <div class="modal-backdrop" id="sample-new-sheet-modal" onclick="if(event.target===this) SampleRack.closeNewSheetModal()">
+    <div class="modal-content" style="max-width:460px;">
+      <div class="modal-header" style="background:#b45309;">
+        <div>
+          <h2 style="font-size:17px;">📄 Sang Tờ Mới (Reset Toàn Bộ Ô)</h2>
+          <p style="font-size:12px; color:#fef3c7;">Toàn bộ ô trên sơ đồ sẽ trống để bắt đầu tờ mới, tờ cũ vẫn giữ nguyên trong lịch sử</p>
+        </div>
+        <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:rgba(255,255,255,0.4);" onclick="SampleRack.closeNewSheetModal()">✖</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="sns-area-code" value="DISA" />
+        <div id="sns-summary" style="padding:10px 12px; background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; color:#92400e; font-size:13px; margin-bottom:12px; line-height:1.5;"></div>
+        <div class="form-group" style="margin-bottom:14px;">
+          <label>Nhập lại mật khẩu (PIN KCS / Admin) để xác nhận (*)</label>
+          <input type="password" id="sns-password-input" placeholder="Nhập mã PIN KCS hoặc mật khẩu Admin..." onkeydown="if(event.key==='Enter') SampleRack.confirmNewSheet()" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-outline" onclick="SampleRack.closeNewSheetModal()">Hủy</button>
+          <button class="btn btn-accent" onclick="SampleRack.confirmNewSheet()">📄 Xác Nhận Sang Tờ Mới</button>
         </div>
       </div>
     </div>

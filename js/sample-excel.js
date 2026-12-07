@@ -275,7 +275,10 @@
       const rowData = useShift
         ? [idx + 1, l.area_code, l.sample_date, l.slot_no, l.shift === 'CA1' ? 'Ca 1' : 'Ca 2', l.cycle_no || 1, l.heat_grade || '', l.created_by || '', l.note || '', l.updated_at || l.created_at || '']
         : [idx + 1, l.area_code, l.sample_date, l.slot_no, l.cycle_no || 1, l.heat_grade || '', l.created_by || '', l.note || '', l.updated_at || l.created_at || ''];
-      wsLog.addRow(rowData);
+      const addedRow = wsLog.addRow(rowData);
+      addedRow.eachCell(cell => {
+        cell.alignment = { vertical: 'top', wrapText: true };
+      });
     });
     const widths = useShift ? [7, 10, 14, 9, 10, 8, 22, 16, 30, 20] : [7, 10, 14, 9, 8, 22, 16, 30, 20];
     widths.forEach((w, i) => {

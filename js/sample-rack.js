@@ -58,7 +58,8 @@
         matrixMonth: new Date().toISOString().slice(0, 7),
         includeShift: true,
         highlightSlot: null,
-        cycleStart: null
+        cycleStart: null,
+        viewCycle: null
       },
       DUC1: {
         view: 'rack',
@@ -70,10 +71,14 @@
         matrixMonth: '',
         includeShift: false,
         highlightSlot: null,
-        cycleStart: null
+        cycleStart: null,
+        viewCycle: null
       }
     }
   };
+
+  const NEW_SHEET_MARKER = '__NEW_SHEET__';
+  const NEW_SHEET_SLOT = 200;
 
   function areaUsesShift(areaCode) {
     return areaCode === 'DISA';
@@ -227,7 +232,7 @@
 
   function getAreaLogs(areaCode) {
     return STATE.logs
-      .filter(l => l.area_code === areaCode && !l.deleted)
+      .filter(l => l.area_code === areaCode && !l.deleted && l.heat_grade !== NEW_SHEET_MARKER)
       .sort((a, b) =>
         b.sample_date.localeCompare(a.sample_date) ||
         (b.cycle_no - a.cycle_no) ||
@@ -236,28 +241,34 @@
       );
   }
 
+  function getActiveSheetCycle(areaCode) {
+    let maxC = 1;
+    STATE.logs.forEach(l => {
+      if (l.area_code === areaCode && !l.deleted) {
+        const c = Number(l.cycle_no) || 1;
+        if (c > maxC) maxC = c;
+      }
+    });
+    return maxC;
+  }
+
   /**
-   * Tính trạng thái hiện tại trên từng ô của giá/khay.
-   * Mỗi ô giữ toàn bộ các ngày thuộc lượt lớn nhất (maxCycle) của ô đó,
-   * cho phép 1 ô lưu chung 2 hoặc nhiều ngày trong cùng 1 lượt.
+   * Tính trạng thái hiển thị trên từng ô cho tờ/lượt đang chọn (mặc định là Tờ hiện tại activeCycle).
+   * Mỗi ô giữ toàn bộ các ngày thuộc tờ đó, cho phép 1 ô lưu chung 2 hoặc nhiều ngày.
    */
-  function getCurrentSlotHolders(areaCode) {
+  function getCurrentSlotHolders(areaCode, targetCycle = null) {
     const logs = getAreaLogs(areaCode);
-    const maxCycleBySlot = {};
+    const activeCycle = targetCycle || getActiveSheetCycle(areaCode);
     const countBySlot = {};
 
     logs.forEach(l => {
       countBySlot[l.slot_no] = (countBySlot[l.slot_no] || 0) + 1;
-      const c = Number(l.cycle_no) || 1;
-      if (!maxCycleBySlot[l.slot_no] || c > maxCycleBySlot[l.slot_no]) {
-        maxCycleBySlot[l.slot_no] = c;
-      }
     });
 
     const holders = {};
     logs.forEach(l => {
       const c = Number(l.cycle_no) || 1;
-      if (c !== maxCycleBySlot[l.slot_no]) return;
+      if (c !== activeCycle) return;
       if (!holders[l.slot_no]) {
         holders[l.slot_no] = {
           cycleNo: c,
@@ -295,26 +306,30 @@
     return holders;
   }
 
-  function isLogCurrentlyOnRack(logItem, holders) {
-    const h = holders[logItem.slot_no];
-    if (!h) return false;
-    return Number(logItem.cycle_no || 1) === Number(h.cycleNo);
+  function isLogCurrentlyOnRack(logItem, activeCycle) {
+    return Number(logItem.cycle_no || 1) === Number(activeCycle);
   }
 
   function getSuggestedNextEntry(areaCode, targetDate = todayIso()) {
     const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
     const slotCount = Math.max(1, Number(cfg.slot_count) || 18);
-    const logs = getAreaLogs(areaCode);
-    if (!logs.length) {
-      return { slotNo: 1, shiftMode: 'BOTH', cycleNo: 1, reason: 'Chưa có mẫu nào — bắt đầu từ Ô 1' };
+    const activeCycle = getActiveSheetCycle(areaCode);
+    const logsInActive = getAreaLogs(areaCode).filter(l => Number(l.cycle_no || 1) === activeCycle);
+    if (!logsInActive.length) {
+      return {
+        slotNo: 1,
+        shiftMode: areaUsesShift(areaCode) ? 'BOTH' : 'CA1',
+        cycleNo: activeCycle,
+        reason: `Tờ ${activeCycle} đang trống — bắt đầu từ Ô 1`
+      };
     }
 
-    const latest = logs[0];
+    const latest = logsInActive[0];
     if (!areaUsesShift(areaCode)) {
       const nextSlot = (latest.slot_no % slotCount) + 1;
-      const holders = getCurrentSlotHolders(areaCode);
+      const holders = getCurrentSlotHolders(areaCode, activeCycle);
       const nextHolder = holders[nextSlot];
-      const nextCycle = nextHolder ? (nextHolder.cycleNo + 1) : Math.max(1, latest.cycle_no);
+      const nextCycle = nextHolder ? (activeCycle + 1) : activeCycle;
       return {
         slotNo: nextSlot,
         shiftMode: 'CA1',
@@ -323,8 +338,8 @@
       };
     }
 
-    const sameLatestSlotLogs = logs.filter(
-      l => l.sample_date === latest.sample_date && l.slot_no === latest.slot_no && l.cycle_no === latest.cycle_no
+    const sameLatestSlotLogs = logsInActive.filter(
+      l => l.sample_date === latest.sample_date && l.slot_no === latest.slot_no
     );
     const hasCa1 = sameLatestSlotLogs.some(l => l.shift === 'CA1');
     const hasCa2 = sameLatestSlotLogs.some(l => l.shift === 'CA2');
@@ -334,15 +349,15 @@
       return {
         slotNo: latest.slot_no,
         shiftMode: missingShift,
-        cycleNo: latest.cycle_no,
+        cycleNo: activeCycle,
         reason: `Ngày ${fmtDayMonthVi(targetDate)} Ô ${latest.slot_no} đã có ${hasCa1 ? 'Ca 1' : 'Ca 2'}, gợi ý bổ sung ${missingShift === 'CA1' ? 'Ca 1' : 'Ca 2'}`
       };
     }
 
     const nextSlot = (latest.slot_no % slotCount) + 1;
-    const holders = getCurrentSlotHolders(areaCode);
+    const holders = getCurrentSlotHolders(areaCode, activeCycle);
     const nextHolder = holders[nextSlot];
-    const nextCycle = nextHolder ? (nextHolder.cycleNo + 1) : Math.max(1, latest.cycle_no);
+    const nextCycle = nextHolder ? (activeCycle + 1) : activeCycle;
 
     return {
       slotNo: nextSlot,
@@ -353,16 +368,16 @@
   }
 
   function suggestCycleForSlot(areaCode, slotNo, sampleDate) {
+    const activeCycle = getActiveSheetCycle(areaCode);
     const logs = getAreaLogs(areaCode);
-    const sameDateSlot = logs.find(l => l.slot_no === slotNo && l.sample_date === sampleDate);
+    const sameDateSlot = logs.find(l => l.slot_no === slotNo && l.sample_date === sampleDate && Number(l.cycle_no || 1) === activeCycle);
     if (sameDateSlot) return sameDateSlot.cycle_no;
 
-    const holders = getCurrentSlotHolders(areaCode);
+    const holders = getCurrentSlotHolders(areaCode, activeCycle);
     const h = holders[slotNo];
     if (h) return h.cycleNo + 1;
 
-    const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
-    return maxCycle;
+    return activeCycle;
   }
 
   // ==================== ĐỒNG BỘ BACKEND / CLOUD ====================
@@ -425,7 +440,9 @@
     const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
     const ui = STATE.ui[areaCode];
     const logs = getAreaLogs(areaCode);
-    const holders = getCurrentSlotHolders(areaCode);
+    const activeCycle = getActiveSheetCycle(areaCode);
+    const displayCycle = (ui.viewCycle && ui.viewCycle <= activeCycle) ? Number(ui.viewCycle) : activeCycle;
+    const holders = getCurrentSlotHolders(areaCode, displayCycle);
     const slotCount = Math.max(1, Number(cfg.slot_count) || (areaCode === 'DISA' ? 18 : 24));
     const occupiedCount = Object.keys(holders).filter(s => Number(s) <= slotCount).length;
     const latest = logs[0] || null;
@@ -465,17 +482,17 @@
             </div>
             <div style="display:flex; flex-wrap:wrap; gap:8px;">
               ${dayHits.map(h => {
-                const onRack = isLogCurrentlyOnRack(h, holders);
-                const curHolder = holders[h.slot_no];
+                const onRack = isLogCurrentlyOnRack(h, activeCycle);
                 const statusTxt = onRack
-                  ? `<span style="color:#15803d; font-weight:700;">✅ Đang còn trên giá</span>`
-                  : `<span style="color:#b45309; font-weight:700;">⚠️ Đã thay bởi mẫu ${fmtDateVi(curHolder ? curHolder.latestDate : '')}</span>`;
+                  ? `<span style="color:#15803d; font-weight:700;">✅ Đang lưu trên Tờ ${activeCycle}</span>`
+                  : `<span style="color:#b45309; font-weight:700;">⚠️ Thuộc Tờ cũ (Lượt ${h.cycle_no})</span>`;
+                const heatOneLine = h.heat_grade ? h.heat_grade.replace(/\s*\n+\s*/g, ' | ') : '';
                 return `
                   <div class="trace-chip">
                     <b>Ô số ${h.slot_no}</b>${useShift ? ` • ${h.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}` : ''} (Lượt ${h.cycle_no})
-                    ${h.heat_grade ? ` • Mác/Mẻ: <b>${esc(h.heat_grade)}</b>` : ''}
+                    ${heatOneLine ? ` • Mác/Mẻ: <b>${esc(heatOneLine)}</b>` : ''}
                     • ${statusTxt}
-                    <button class="btn btn-outline btn-sm" style="margin-left:6px; padding:2px 8px;" onclick="SampleRack.focusSlot('${areaCode}', ${h.slot_no})">Xem ô</button>
+                    <button class="btn btn-outline btn-sm" style="margin-left:6px; padding:2px 8px;" onclick="SampleRack.focusSlot('${areaCode}', ${h.slot_no}, ${h.cycle_no})">Xem ô</button>
                   </div>
                 `;
               }).join('')}
@@ -503,7 +520,8 @@
             <div class="sample-actions-row">
               ${!editable
                 ? `<button class="btn btn-primary btn-sm" onclick="SampleRack.openKcsLoginModal()">🔑 Mở Khóa Nhập Mẫu (PIN KCS)</button>`
-                : `<button class="btn btn-accent btn-sm" onclick="SampleRack.openQuickEntry('${areaCode}')">➕ Nhập Mẫu Mới (Ô ${suggestion.slotNo})</button>`
+                : `<button class="btn btn-accent btn-sm" onclick="SampleRack.openQuickEntry('${areaCode}')">➕ Nhập Mẫu Mới (Ô ${suggestion.slotNo})</button>
+                   <button class="btn btn-outline btn-sm" onclick="SampleRack.openNewSheetModal('${areaCode}')" style="border-color:#d97706; color:#b45309; background:#fffbeb;">📄 Sang Tờ Mới</button>`
               }
               ${isKcsUnlocked && !adminOn
                 ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.logoutKcs()">🔒 Khóa PIN</button>`
@@ -551,7 +569,7 @@
           <div class="kpi-card">
             <div class="kpi-lbl">Mẫu Nhập Gần Nhất</div>
             <div class="kpi-val">${latest ? `Ô ${latest.slot_no} (${fmtDayMonthVi(latest.sample_date)})` : 'Chưa có'}</div>
-            <div class="kpi-sub">${latest ? `${useShift ? (latest.shift === 'CA1' ? 'Ca 1 • ' : 'Ca 2 • ') : ''}Lượt ${latest.cycle_no}${latest.heat_grade ? ' • ' + esc(latest.heat_grade) : ''}` : 'Bấm ô để bắt đầu'}</div>
+            <div class="kpi-sub">${latest ? `${useShift ? (latest.shift === 'CA1' ? 'Ca 1 • ' : 'Ca 2 • ') : ''}Tờ ${latest.cycle_no}${latest.heat_grade ? ' • ' + esc(latest.heat_grade.replace(/\s*\n+\s*/g, ' | ')) : ''}` : 'Bấm ô để bắt đầu'}</div>
           </div>
           <div class="kpi-card kpi-suggest" onclick="${editable ? `SampleRack.openQuickEntry('${areaCode}')` : `SampleRack.openKcsLoginModal()`}">
             <div class="kpi-lbl">Gợi Ý Tiếp Theo</div>
@@ -608,10 +626,10 @@
 
       <div class="card">
         ${ui.view === 'rack'
-          ? renderRackGridView(areaCode, cfg, holders, ui)
+          ? renderRackGridView(areaCode, cfg, holders, ui, activeCycle, displayCycle)
           : ui.view === 'matrix'
             ? renderPaperMatrixView(areaCode, cfg, logs, ui)
-            : renderHistoryTableView(areaCode, traceMatches, holders, editable, adminOn)
+            : renderHistoryTableView(areaCode, traceMatches, activeCycle, editable, adminOn)
         }
       </div>
     `;
@@ -632,11 +650,12 @@
     });
   }
 
-  function renderRackGridView(areaCode, cfg, holders, ui) {
+  function renderRackGridView(areaCode, cfg, holders, ui, activeCycle, displayCycle) {
     const slotCount = Math.max(1, Number(cfg.slot_count) || 18);
     const cols = Math.max(2, Math.min(8, Number(cfg.cols_per_row) || 6));
     const today = todayIso();
     const useShift = areaUsesShift(areaCode);
+    const isViewingOldSheet = Number(displayCycle) !== Number(activeCycle);
 
     let cardsHtml = '';
     for (let s = 1; s <= slotCount; s++) {
@@ -690,10 +709,10 @@
       cardsHtml += `
         <div id="rack-slot-${areaCode}-${s}"
              class="rack-slot ${h ? 'occupied' : 'empty'} ${isToday ? 'is-today' : ''} ${isHighlight ? 'highlight-slot' : ''}"
-             onclick="SampleRack.openSlotModal('${areaCode}', ${s})">
+             onclick="SampleRack.openSlotModal('${areaCode}', ${s}, ${displayCycle})">
           <div class="slot-head">
             <span class="slot-num">Ô ${s}</span>
-            <span class="slot-cycle">${h ? `L.${h.cycleNo}` : 'Trống'}</span>
+            <span class="slot-cycle">${h ? `Tờ ${h.cycleNo}` : `Tờ ${displayCycle}`}</span>
           </div>
           ${dateBodyHtml}
           <div class="slot-meta">
@@ -704,9 +723,21 @@
       `;
     }
 
+    const cycleOptions = activeCycle > 1
+      ? `<select style="width:auto; padding:4px 8px; font-size:12px; font-weight:700;" onchange="SampleRack.setViewCycle('${areaCode}', this.value)">
+          ${Array.from({ length: activeCycle }, (_, idx) => activeCycle - idx).map(c =>
+            `<option value="${c === activeCycle ? '' : c}" ${c === displayCycle ? 'selected' : ''}>Tờ ${c}${c === activeCycle ? ' (Hiện tại)' : ' (Cũ)'}</option>`
+          ).join('')}
+         </select>`
+      : '';
+
     return `
       <div class="card-title" style="margin-bottom:10px;">
-        <span>🧱 Sơ Đồ Trực Quan (${slotCount} Ô — Bấm vào từng ô để nhập mẫu${useShift ? ' Ca 1 / Ca 2' : ''} hoặc xem lịch sử ô)</span>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <span>🧱 Sơ Đồ Trực Quan — Tờ ${displayCycle} (${slotCount} Ô)</span>
+          ${cycleOptions}
+          ${isViewingOldSheet ? `<span class="badge" style="background:#fef3c7; color:#b45309;">Đang xem tờ cũ</span>` : ''}
+        </div>
         <span style="font-size:12px; color:var(--muted);">Viền xanh lá = Mẫu hôm nay • Viền cam = Đang truy xuất</span>
       </div>
       <div class="rack-grid" style="grid-template-columns: repeat(${cols}, minmax(135px, 1fr));">
@@ -851,7 +882,7 @@
     `;
   }
 
-  function renderHistoryTableView(areaCode, matches, holders, editable, adminOn) {
+  function renderHistoryTableView(areaCode, matches, activeCycle, editable, adminOn) {
     if (!matches.length) {
       return `<p style="text-align:center; color:var(--muted); padding:24px;">Không có bản ghi lưu mẫu nào khớp điều kiện lọc.</p>`;
     }
@@ -867,7 +898,7 @@
               <th>Ngày Mẫu</th>
               <th>Số Ô</th>
               ${useShift ? '<th>Ca</th>' : ''}
-              <th>Lượt</th>
+              <th>Tờ / Lượt</th>
               <th>Mác Thép / Số Mẻ</th>
               <th>Người Nhập</th>
               <th>Ghi Chú</th>
@@ -877,21 +908,20 @@
           </thead>
           <tbody>
             ${matches.map(l => {
-              const onRack = isLogCurrentlyOnRack(l, holders);
-              const curH = holders[l.slot_no];
+              const onRack = isLogCurrentlyOnRack(l, activeCycle);
               return `
                 <tr>
                   <td><b>${fmtDateVi(l.sample_date)}</b></td>
-                  <td><span class="badge badge-std" style="cursor:pointer;" onclick="SampleRack.focusSlot('${areaCode}', ${l.slot_no})">Ô ${l.slot_no}</span></td>
+                  <td><span class="badge badge-std" style="cursor:pointer;" onclick="SampleRack.focusSlot('${areaCode}', ${l.slot_no}, ${l.cycle_no})">Ô ${l.slot_no}</span></td>
                   ${useShift ? `<td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>` : ''}
-                  <td>Lượt ${l.cycle_no}</td>
-                  <td>${esc(l.heat_grade || '—')}</td>
+                  <td>Tờ ${l.cycle_no}</td>
+                  <td style="white-space:pre-line; line-height:1.45;">${esc(l.heat_grade || '—')}</td>
                   <td>${esc(l.created_by || '—')}</td>
-                  <td style="font-size:12px; color:var(--muted);">${esc(l.note || '—')}</td>
+                  <td style="font-size:12px; color:var(--muted); white-space:pre-line; line-height:1.45;">${esc(l.note || '—')}</td>
                   <td>
                     ${onRack
-                      ? `<span style="color:#15803d; font-weight:700; font-size:12px;">✅ Đang lưu trên giá</span>`
-                      : `<span style="color:#b45309; font-size:12px;">Đã thay (${fmtDayMonthVi(curH ? curH.latestDate : '')})</span>`
+                      ? `<span style="color:#15803d; font-weight:700; font-size:12px;">✅ Đang lưu trên Tờ ${activeCycle}</span>`
+                      : `<span style="color:#b45309; font-size:12px;">Tờ cũ (Lượt ${l.cycle_no})</span>`
                     }
                   </td>
                   <td style="text-align:right; white-space:nowrap;">
@@ -939,14 +969,23 @@
     renderArea(areaCode);
   }
 
-  function focusSlot(areaCode, slotNo) {
+  function focusSlot(areaCode, slotNo, targetCycle = null) {
     STATE.ui[areaCode].view = 'rack';
     STATE.ui[areaCode].highlightSlot = Number(slotNo);
+    if (targetCycle) {
+      const activeCycle = getActiveSheetCycle(areaCode);
+      STATE.ui[areaCode].viewCycle = Number(targetCycle) === activeCycle ? null : Number(targetCycle);
+    }
     renderArea(areaCode);
     setTimeout(() => {
       const el = document.getElementById(`rack-slot-${areaCode}-${slotNo}`);
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 60);
+  }
+
+  function setViewCycle(areaCode, val) {
+    STATE.ui[areaCode].viewCycle = val ? Number(val) : null;
+    renderArea(areaCode);
   }
 
   function shiftMatrixCycle(areaCode, delta) {
@@ -1032,10 +1071,10 @@
               <tr>
                 <td><b>${fmtDateVi(l.sample_date)}</b></td>
                 ${useShift ? `<td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>` : ''}
-                <td>Lượt ${l.cycle_no}</td>
-                <td>${esc(l.heat_grade || '—')}</td>
+                <td>Tờ ${l.cycle_no}</td>
+                <td style="white-space:pre-line; line-height:1.45;">${esc(l.heat_grade || '—')}</td>
                 <td>${esc(l.created_by || '—')}</td>
-                <td style="font-size:12px;">${esc(l.note || '—')}</td>
+                <td style="font-size:12px; white-space:pre-line; line-height:1.45;">${esc(l.note || '—')}</td>
                 <td style="text-align:right; white-space:nowrap;">
                   ${editable ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.closeSlotModal(); SampleRack.openEditLogModal('${esc(l.id)}')">✏️</button>` : ''}
                   ${editable ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}', true)">🗑️</button>` : ''}
@@ -1145,9 +1184,7 @@
 
     if (!h) {
       if (modeBox) modeBox.style.display = 'none';
-      const logs = getAreaLogs(areaCode);
-      const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
-      document.getElementById('se-cycle').value = String(explicitCycle || maxCycle);
+      document.getElementById('se-cycle').value = String(explicitCycle || getActiveSheetCycle(areaCode));
       return;
     }
 
@@ -1752,6 +1789,110 @@
     win.document.close();
   }
 
+  // ==================== SANG TỜ MỚI (RESET SƠ ĐỒ) ====================
+  function openNewSheetModal(areaCode) {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const activeCycle = getActiveSheetCycle(areaCode);
+    const nextCycle = activeCycle + 1;
+    const countInCur = getAreaLogs(areaCode).filter(l => Number(l.cycle_no || 1) === activeCycle).length;
+
+    document.getElementById('sns-area-code').value = areaCode;
+    document.getElementById('sns-summary').innerHTML =
+      `Khu vực: <b>${esc(cfg.area_name)}</b><br/>` +
+      `Chuyển từ <b>Tờ ${activeCycle}</b> (${countInCur} bản ghi) → <b>Tờ ${nextCycle} (trống toàn bộ ${cfg.slot_count} ô)</b>.<br/>` +
+      `<span style="color:#166534;">✅ Toàn bộ dữ liệu của Tờ ${activeCycle} vẫn được lưu nguyên trong lịch sử &amp; xem lại được bất cứ lúc nào.</span>`;
+    document.getElementById('sns-password-input').value = '';
+    document.getElementById('sample-new-sheet-modal').classList.add('open');
+    setTimeout(() => document.getElementById('sns-password-input').focus(), 80);
+  }
+
+  function closeNewSheetModal() {
+    document.getElementById('sample-new-sheet-modal').classList.remove('open');
+  }
+
+  async function confirmNewSheet() {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const areaCode = document.getElementById('sns-area-code').value;
+    const pw = document.getElementById('sns-password-input').value.trim();
+    if (!pw) return alert('Vui lòng nhập lại mã PIN KCS hoặc mật khẩu Admin để xác nhận!');
+
+    const activeCycle = getActiveSheetCycle(areaCode);
+    const nextCycle = activeCycle + 1;
+    const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const markerItem = {
+      id: `SHEET_MARKER_${areaCode}_${nextCycle}`,
+      area_code: areaCode,
+      sample_date: todayIso(),
+      slot_no: NEW_SHEET_SLOT,
+      shift: 'CA1',
+      cycle_no: nextCycle,
+      heat_grade: NEW_SHEET_MARKER,
+      note: `Sang tờ mới ${nextCycle}`,
+      created_by: localStorage.getItem(OPERATOR_STORAGE_KEY) || '',
+      created_at: nowStr,
+      updated_at: nowStr,
+      deleted: 0
+    };
+
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      const checkRes = await fetch('/api/kcs/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pw })
+      });
+      if (!checkRes.ok) return alert('Mật khẩu / Mã PIN xác nhận không chính xác!');
+
+      const headers = { 'Content-Type': 'application/json' };
+      if (isAdminActive() && typeof adminToken !== 'undefined' && adminToken) {
+        headers['X-Admin-Token'] = adminToken;
+      } else if (kcsToken) {
+        headers['X-Kcs-Token'] = kcsToken;
+      }
+      const res = await fetch('/api/sample-rack/logs', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ items: [markerItem] })
+      });
+      const out = await res.json();
+      if (!res.ok) return alert(out.detail || 'Không thể sang tờ mới!');
+      await loadFromServerOrCloud(true);
+    } else {
+      const pwHash = await sha256Hex(pw);
+      const adminHash = typeof getLocalAdminHash === 'function' ? getLocalAdminHash() : '';
+      let verified = (pwHash === getLocalKcsPinHash()) || (adminHash && pwHash === adminHash);
+
+      if (!verified && typeof pushToGoogleSheetCloud === 'function') {
+        const cloudCheck = await pushToGoogleSheetCloud('verify_kcs_pin', { kcs_pin_hash: pwHash });
+        if (cloudCheck.synced) {
+          verified = true;
+          localStorage.setItem(KCS_PIN_HASH_STORAGE_KEY, pwHash);
+        }
+      }
+      if (!verified) return alert('Mật khẩu / Mã PIN xác nhận không chính xác!');
+
+      STATE.logs.unshift({ ...markerItem, _pendingSync: true });
+      saveCacheToStorage();
+
+      if (typeof pushToGoogleSheetCloud === 'function') {
+        const cloudRes = await pushToGoogleSheetCloud('sample_upsert_logs', {
+          items: [markerItem],
+          kcs_pin_hash: pwHash
+        });
+        if (cloudRes.synced) {
+          const idx = STATE.logs.findIndex(x => x.id === markerItem.id);
+          if (idx >= 0) delete STATE.logs[idx]._pendingSync;
+          saveCacheToStorage();
+        }
+      }
+    }
+
+    STATE.ui[areaCode].viewCycle = null;
+    STATE.ui[areaCode].highlightSlot = null;
+    closeNewSheetModal();
+    renderArea(areaCode);
+  }
+
   // ==================== XUẤT EXCEL & IN ====================
   function getExportOptions(areaCode) {
     const ui = STATE.ui[areaCode];
@@ -1811,6 +1952,7 @@
     applyCloudData,
     syncNow: syncAreaCloudNow,
     setView,
+    setViewCycle,
     setFilter,
     resetFilters,
     focusSlot,
@@ -1828,6 +1970,9 @@
     deleteLog,
     closeDeleteConfirmModal,
     confirmDeleteLog,
+    openNewSheetModal,
+    closeNewSheetModal,
+    confirmNewSheet,
     openConfigModal,
     closeConfigModal,
     saveConfigModal,

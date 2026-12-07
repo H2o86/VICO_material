@@ -1561,7 +1561,7 @@ def export_sample_rack_excel(
         cur.execute(
             """
             SELECT * FROM sample_rack_logs
-            WHERE area_code = ? AND deleted = 0
+            WHERE area_code = ? AND deleted = 0 AND COALESCE(heat_grade, '') != '__NEW_SHEET__'
             ORDER BY sample_date ASC, cycle_no ASC, slot_no ASC, shift ASC
             """,
             (code,),
@@ -1787,6 +1787,9 @@ def export_sample_rack_excel(
                 l.get("note") or "",
                 l.get("updated_at") or l.get("created_at") or "",
             ])
+        r_cur = ws_log.max_row
+        for c_i in range(1, len(log_headers) + 1):
+            ws_log.cell(row=r_cur, column=c_i).alignment = Alignment(vertical="top", wrap_text=True)
     col_widths = [7, 10, 14, 9, 10, 8, 22, 16, 30, 20] if use_shift else [7, 10, 14, 9, 8, 22, 16, 30, 20]
     for i, w in enumerate(col_widths, 1):
         ws_log.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
