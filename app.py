@@ -25,46 +25,80 @@ from pydantic import BaseModel
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "kts_database.db")
+SAMPLE_DB_PATH = os.path.join(BASE_DIR, "sample_rack.db")
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+JS_DIR = os.path.join(BASE_DIR, "js")
+DATA_DIR = os.path.join(BASE_DIR, "data")
 ADMIN_CONFIG_PATH = os.path.join(BASE_DIR, "admin_config.json")
 # Mặc định mật khẩu Admin là: vico@2026 (SHA-256: ee2b60d43958c518f1dc1dca3722f88d2269610e13a19317b6b17e0e71746273)
 DEFAULT_ADMIN_HASH = hashlib.sha256(
     os.environ.get("VICO_ADMIN_PASSWORD", "vico@2026").encode("utf-8")
 ).hexdigest()
+# Mặc định mã PIN KCS/Xưởng là: 123456 (SHA-256: 8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92)
+DEFAULT_KCS_PIN_HASH = hashlib.sha256(
+    os.environ.get("VICO_KCS_PIN", "123456").encode("utf-8")
+).hexdigest()
 ACTIVE_ADMIN_TOKENS = set()
+ACTIVE_KCS_TOKENS = set()
 
 
-def get_admin_password_hash() -> str:
+def load_admin_config() -> dict:
     if os.path.exists(ADMIN_CONFIG_PATH):
         try:
             with open(ADMIN_CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if data.get("password_hash"):
-                    return data["password_hash"]
+                if isinstance(data, dict):
+                    return data
         except Exception:
             pass
-    return DEFAULT_ADMIN_HASH
+    return {}
+
+
+def save_admin_config(updates: dict):
+    cfg = load_admin_config()
+    cfg.update(updates)
+    cfg["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with open(ADMIN_CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+
+
+def get_admin_password_hash() -> str:
+    return load_admin_config().get("password_hash") or DEFAULT_ADMIN_HASH
 
 
 def save_admin_password_hash(new_hash: str):
-    with open(ADMIN_CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(
-            {
-                "password_hash": new_hash,
-                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            },
-            f,
-            indent=2,
-        )
+    save_admin_config({"password_hash": new_hash})
+
+
+def get_kcs_pin_hash() -> str:
+    return load_admin_config().get("kcs_pin_hash") or DEFAULT_KCS_PIN_HASH
+
+
+def save_kcs_pin_hash(new_hash: str):
+    save_admin_config({"kcs_pin_hash": new_hash})
 
 
 def verify_admin(x_admin_token: Optional[str] = Header(None)):
     if not x_admin_token or x_admin_token not in ACTIVE_ADMIN_TOKENS:
         raise HTTPException(
             status_code=403,
-            detail="Từ chối truy cập: Chỉ Quản trị viên (Admin chuyên trách) mới có quyền thêm, sửa hoặc xóa mác nội bộ.",
+            detail="Từ chối truy cập: Chỉ Quản trị viên (Admin chuyên trách) mới có quyền thực hiện thao tác này.",
         )
     return True
+
+
+def verify_kcs_or_admin(
+    x_admin_token: Optional[str] = Header(None),
+    x_kcs_token: Optional[str] = Header(None),
+):
+    if x_admin_token and x_admin_token in ACTIVE_ADMIN_TOKENS:
+        return "admin"
+    if x_kcs_token and x_kcs_token in ACTIVE_KCS_TOKENS:
+        return "kcs"
+    raise HTTPException(
+        status_code=403,
+        detail="Từ chối truy cập: Vui lòng mở khóa mã PIN KCS/Xưởng hoặc đăng nhập Admin để nhập/sửa mẫu.",
+    )
 
 app = FastAPI(
     title="Hệ thống Tra cứu Mác Thép & Gang - Công ty Đúc",
@@ -83,6 +117,72 @@ def get_db():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def get_sample_db():
+    conn = sqlite3.connect(SAMPLE_DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def ensure_sample_rack_tables():
+    conn = get_sample_db()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sample_rack_config (
+                area_code TEXT PRIMARY KEY,
+                area_name TEXT NOT NULL,
+                form_title TEXT NOT NULL,
+                slot_count INTEGER NOT NULL,
+                paper_size TEXT NOT NULL,
+                cols_per_row INTEGER NOT NULL DEFAULT 6,
+                cycles_per_page INTEGER NOT NULL DEFAULT 8,
+                updated_at TEXT
+            )
+            """
+        )
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS sample_rack_logs (
+                id TEXT PRIMARY KEY,
+                area_code TEXT NOT NULL,
+                sample_date TEXT NOT NULL,
+                slot_no INTEGER NOT NULL,
+                shift TEXT NOT NULL,
+                cycle_no INTEGER NOT NULL DEFAULT 1,
+                heat_grade TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                created_by TEXT DEFAULT '',
+                created_at TEXT,
+                updated_at TEXT,
+                deleted INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
+        cur.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sample_logs_area_date ON sample_rack_logs(area_code, sample_date, slot_no)"
+        )
+
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        defaults = [
+            ("DISA", "Khu vực DISA", "BẢNG LƯU MẪU PHÂN TÍCH", 18, "A5_LANDSCAPE", 6, 1, now_str),
+            ("DUC1", "Khu vực Đúc 1", "GIÁ LƯU MẪU KIỂM SOÁT", 24, "A4_PORTRAIT", 6, 8, now_str),
+        ]
+        for row in defaults:
+            cur.execute(
+                """
+                INSERT OR IGNORE INTO sample_rack_config (
+                    area_code, area_name, form_title, slot_count, paper_size,
+                    cols_per_row, cycles_per_page, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                row,
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def normalize_code(text: str) -> str:
@@ -1155,11 +1255,546 @@ def export_excel(vk_keys: str = Query("", description="Danh sách vk_key cách n
     )
 
 
-# Phục vụ giao diện tĩnh
+# --- Quản lý Giá Lưu Mẫu Kiểm Soát (DISA & Đúc 1) ---
+
+class KcsLoginRequest(BaseModel):
+    pin: str
+
+
+class AdminChangeKcsPinRequest(BaseModel):
+    new_pin: str
+
+
+class SampleConfigUpdatePayload(BaseModel):
+    area_name: Optional[str] = None
+    form_title: str
+    slot_count: int
+    paper_size: Optional[str] = None
+    cols_per_row: int = 6
+    cycles_per_page: int = 8
+
+
+class SampleLogItemInput(BaseModel):
+    id: Optional[str] = None
+    area_code: str
+    sample_date: str
+    slot_no: int
+    shift: str = "CA1"
+    cycle_no: int = 1
+    heat_grade: Optional[str] = ""
+    note: Optional[str] = ""
+    created_by: Optional[str] = ""
+
+
+class SampleLogBatchPayload(BaseModel):
+    items: List[SampleLogItemInput]
+
+
+@app.post("/api/kcs/login")
+def kcs_login(req: KcsLoginRequest):
+    pin_hash = hashlib.sha256(req.pin.strip().encode("utf-8")).hexdigest()
+    if pin_hash != get_kcs_pin_hash() and pin_hash != get_admin_password_hash():
+        raise HTTPException(status_code=401, detail="Mã PIN KCS/Xưởng không chính xác!")
+    token = secrets.token_hex(24)
+    ACTIVE_KCS_TOKENS.add(token)
+    return {"status": "ok", "token": token, "message": "Đã mở khóa quyền nhập mẫu KCS/Xưởng!"}
+
+
+@app.post("/api/admin/change-kcs-pin")
+def admin_change_kcs_pin(req: AdminChangeKcsPinRequest, _admin: bool = Depends(verify_admin)):
+    new_pin = req.new_pin.strip()
+    if len(new_pin) < 4:
+        raise HTTPException(status_code=400, detail="Mã PIN KCS/Xưởng mới phải có ít nhất 4 ký tự")
+    new_hash = hashlib.sha256(new_pin.encode("utf-8")).hexdigest()
+    save_kcs_pin_hash(new_hash)
+    return {"status": "ok", "kcs_pin_hash": new_hash, "message": "Đã cập nhật mã PIN KCS/Xưởng thành công!"}
+
+
+@app.get("/api/sample-rack/data")
+def get_sample_rack_data():
+    ensure_sample_rack_tables()
+    conn = get_sample_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM sample_rack_config ORDER BY area_code ASC")
+        configs = [dict(r) for r in cur.fetchall()]
+        cur.execute(
+            """
+            SELECT * FROM sample_rack_logs
+            WHERE deleted = 0
+            ORDER BY sample_date DESC, cycle_no DESC, slot_no ASC, shift ASC
+            """
+        )
+        logs = [dict(r) for r in cur.fetchall()]
+        return {"status": "ok", "configs": configs, "logs": logs}
+    finally:
+        conn.close()
+
+
+@app.put("/api/sample-rack/config/{area_code}")
+def update_sample_rack_config(
+    area_code: str,
+    payload: SampleConfigUpdatePayload,
+    _admin: bool = Depends(verify_admin),
+):
+    code = area_code.strip().upper()
+    if code not in ("DISA", "DUC1"):
+        raise HTTPException(status_code=400, detail="Mã khu vực không hợp lệ (chỉ hỗ trợ DISA hoặc DUC1)")
+    if not (1 <= payload.slot_count <= 200):
+        raise HTTPException(status_code=400, detail="Số ô phải nằm trong khoảng từ 1 đến 200")
+    if not (1 <= payload.cols_per_row <= 24):
+        raise HTTPException(status_code=400, detail="Số ô mỗi hàng phải từ 1 đến 24")
+    if not (1 <= payload.cycles_per_page <= 24):
+        raise HTTPException(status_code=400, detail="Số cột chu kỳ trên trang phải từ 1 đến 24")
+
+    ensure_sample_rack_tables()
+    conn = get_sample_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM sample_rack_config WHERE area_code = ?", (code,))
+        existing = cur.fetchone()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        area_name = (payload.area_name or (existing["area_name"] if existing else code)).strip()
+        paper_size = (
+            payload.paper_size
+            or (existing["paper_size"] if existing else ("A5_LANDSCAPE" if code == "DISA" else "A4_PORTRAIT"))
+        ).strip()
+        form_title = payload.form_title.strip() or (
+            "BẢNG LƯU MẪU PHÂN TÍCH" if code == "DISA" else "GIÁ LƯU MẪU KIỂM SOÁT"
+        )
+        cur.execute(
+            """
+            INSERT INTO sample_rack_config (
+                area_code, area_name, form_title, slot_count, paper_size,
+                cols_per_row, cycles_per_page, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(area_code) DO UPDATE SET
+                area_name = excluded.area_name,
+                form_title = excluded.form_title,
+                slot_count = excluded.slot_count,
+                paper_size = excluded.paper_size,
+                cols_per_row = excluded.cols_per_row,
+                cycles_per_page = excluded.cycles_per_page,
+                updated_at = excluded.updated_at
+            """,
+            (
+                code,
+                area_name,
+                form_title,
+                payload.slot_count,
+                paper_size,
+                payload.cols_per_row,
+                payload.cycles_per_page,
+                now_str,
+            ),
+        )
+        conn.commit()
+        cur.execute("SELECT * FROM sample_rack_config WHERE area_code = ?", (code,))
+        updated = dict(cur.fetchone())
+        return {"status": "ok", "config": updated, "message": f"Đã lưu cấu hình {code} ({payload.slot_count} ô)!"}
+    finally:
+        conn.close()
+
+
+@app.post("/api/sample-rack/logs")
+def upsert_sample_rack_logs(
+    payload: SampleLogBatchPayload,
+    _role: str = Depends(verify_kcs_or_admin),
+):
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="Danh sách mẫu cần lưu đang trống")
+
+    ensure_sample_rack_tables()
+    conn = get_sample_db()
+    try:
+        cur = conn.cursor()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        saved = []
+        for it in payload.items:
+            area_code = it.area_code.strip().upper()
+            if area_code not in ("DISA", "DUC1"):
+                raise HTTPException(status_code=400, detail=f"Mã khu vực không hợp lệ: {area_code}")
+            sample_date = it.sample_date.strip()
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", sample_date):
+                raise HTTPException(status_code=400, detail=f"Ngày mẫu không hợp lệ (YYYY-MM-DD): {sample_date}")
+            if it.slot_no < 1 or it.slot_no > 200:
+                raise HTTPException(status_code=400, detail=f"Số ô không hợp lệ: {it.slot_no}")
+            shift = it.shift.strip().upper()
+            if shift not in ("CA1", "CA2"):
+                raise HTTPException(status_code=400, detail=f"Ca làm việc không hợp lệ: {shift}")
+            cycle_no = max(1, int(it.cycle_no or 1))
+
+            target_id = (it.id or "").strip()
+            existing_row = None
+            if target_id:
+                cur.execute("SELECT * FROM sample_rack_logs WHERE id = ?", (target_id,))
+                existing_row = cur.fetchone()
+            if not existing_row:
+                cur.execute(
+                    """
+                    SELECT * FROM sample_rack_logs
+                    WHERE area_code = ? AND sample_date = ? AND slot_no = ? AND shift = ? AND deleted = 0
+                    LIMIT 1
+                    """,
+                    (area_code, sample_date, it.slot_no, shift),
+                )
+                existing_row = cur.fetchone()
+
+            if existing_row:
+                rec_id = existing_row["id"]
+                created_at = existing_row["created_at"] or now_str
+                cur.execute(
+                    """
+                    UPDATE sample_rack_logs SET
+                        area_code = ?, sample_date = ?, slot_no = ?, shift = ?, cycle_no = ?,
+                        heat_grade = ?, note = ?, created_by = ?, updated_at = ?, deleted = 0
+                    WHERE id = ?
+                    """,
+                    (
+                        area_code,
+                        sample_date,
+                        it.slot_no,
+                        shift,
+                        cycle_no,
+                        (it.heat_grade or "").strip(),
+                        (it.note or "").strip(),
+                        (it.created_by or "").strip(),
+                        now_str,
+                        rec_id,
+                    ),
+                )
+            else:
+                rec_id = target_id or f"{area_code}_{sample_date.replace('-', '')}_{it.slot_no}_{shift}_{secrets.token_hex(3)}"
+                created_at = now_str
+                cur.execute(
+                    """
+                    INSERT INTO sample_rack_logs (
+                        id, area_code, sample_date, slot_no, shift, cycle_no,
+                        heat_grade, note, created_by, created_at, updated_at, deleted
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                    """,
+                    (
+                        rec_id,
+                        area_code,
+                        sample_date,
+                        it.slot_no,
+                        shift,
+                        cycle_no,
+                        (it.heat_grade or "").strip(),
+                        (it.note or "").strip(),
+                        (it.created_by or "").strip(),
+                        created_at,
+                        now_str,
+                    ),
+                )
+
+            cur.execute("SELECT * FROM sample_rack_logs WHERE id = ?", (rec_id,))
+            saved.append(dict(cur.fetchone()))
+
+        conn.commit()
+        return {"status": "ok", "items": saved, "message": f"Đã lưu {len(saved)} bản ghi lưu mẫu!"}
+    finally:
+        conn.close()
+
+
+@app.delete("/api/sample-rack/logs/{log_id}")
+def delete_sample_rack_log(log_id: str, _admin: bool = Depends(verify_admin)):
+    ensure_sample_rack_tables()
+    conn = get_sample_db()
+    try:
+        cur = conn.cursor()
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cur.execute(
+            "UPDATE sample_rack_logs SET deleted = 1, updated_at = ? WHERE id = ?",
+            (now_str, log_id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi lưu mẫu cần xóa")
+        conn.commit()
+        return {"status": "ok", "message": "Đã xóa bản ghi lưu mẫu"}
+    finally:
+        conn.close()
+
+
+def _fmt_short_date(iso_date: str) -> str:
+    try:
+        dt = datetime.strptime(iso_date, "%Y-%m-%d")
+        return f"{dt.day}/{dt.month}/{str(dt.year)[2:]}"
+    except Exception:
+        return iso_date
+
+
+def _fmt_day_month(iso_date: str) -> str:
+    try:
+        dt = datetime.strptime(iso_date, "%Y-%m-%d")
+        return f"{dt.day:02d}/{dt.month:02d}"
+    except Exception:
+        return iso_date
+
+
+@app.get("/api/sample-rack/export-excel")
+def export_sample_rack_excel(
+    area_code: str = Query(..., description="DISA hoặc DUC1"),
+    month: str = Query("", description="Tháng dạng YYYY-MM (tùy chọn cho DISA)"),
+    include_shift: bool = Query(True, description="Hiển thị ký hiệu Ca 1 / Ca 2"),
+    cycle_start: Optional[int] = Query(None, description="Lượt bắt đầu (cho Đúc 1)"),
+    cycle_count: Optional[int] = Query(None, description="Số cột lượt hiển thị (cho Đúc 1)"),
+):
+    code = area_code.strip().upper()
+    if code not in ("DISA", "DUC1"):
+        raise HTTPException(status_code=400, detail="Mã khu vực không hợp lệ")
+
+    ensure_sample_rack_tables()
+    conn = get_sample_db()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM sample_rack_config WHERE area_code = ?", (code,))
+        cfg_row = cur.fetchone()
+        cfg = dict(cfg_row) if cfg_row else {
+            "area_code": code,
+            "form_title": "BẢNG LƯU MẪU PHÂN TÍCH" if code == "DISA" else "GIÁ LƯU MẪU KIỂM SOÁT",
+            "slot_count": 18 if code == "DISA" else 24,
+            "paper_size": "A5_LANDSCAPE" if code == "DISA" else "A4_PORTRAIT",
+            "cols_per_row": 6,
+            "cycles_per_page": 1 if code == "DISA" else 8,
+        }
+        cur.execute(
+            """
+            SELECT * FROM sample_rack_logs
+            WHERE area_code = ? AND deleted = 0
+            ORDER BY sample_date ASC, cycle_no ASC, slot_no ASC, shift ASC
+            """,
+            (code,),
+        )
+        logs = [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    thin_black = Side(style="thin", color="000000")
+    med_black = Side(style="medium", color="000000")
+    grid_border = Border(left=thin_black, right=thin_black, top=thin_black, bottom=thin_black)
+    outer_border = Border(left=med_black, right=med_black, top=med_black, bottom=med_black)
+
+    slot_count = max(1, int(cfg.get("slot_count") or (18 if code == "DISA" else 24)))
+    form_title = cfg.get("form_title") or ("BẢNG LƯU MẪU PHÂN TÍCH" if code == "DISA" else "GIÁ LƯU MẪU KIỂM SOÁT")
+
+    if code == "DISA":
+        ws.title = "Form_In_A5"
+        cols_per_row = max(1, int(cfg.get("cols_per_row") or 6))
+        total_cols = cols_per_row + 1
+        month_clean = month.strip()
+        if re.match(r"^\d{4}-\d{2}$", month_clean):
+            yy, mm = month_clean.split("-")
+            month_label = f"THÁNG {int(mm):02d}/{yy}"
+            filtered_logs = [l for l in logs if l["sample_date"].startswith(month_clean)]
+        else:
+            month_label = "THÁNG ...../20..."
+            filtered_logs = logs
+
+        # Gom dữ liệu mới nhất trên từng ô (hoặc trong tháng chọn)
+        slot_entries = defaultdict(list)
+        for l in filtered_logs:
+            slot_entries[l["slot_no"]].append(l)
+
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+        t_cell = ws.cell(row=1, column=1, value=form_title)
+        t_cell.font = Font(name="Times New Roman", size=14, bold=True)
+        t_cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[1].height = 24
+
+        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=total_cols)
+        m_cell = ws.cell(row=2, column=1, value=month_label)
+        m_cell.font = Font(name="Times New Roman", size=12, bold=True)
+        m_cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.row_dimensions[2].height = 20
+
+        cur_row = 3
+        for start_slot in range(1, slot_count + 1, cols_per_row):
+            # Hàng SỐ Ô
+            lbl_slot = ws.cell(row=cur_row, column=1, value="SỐ Ô")
+            lbl_slot.font = Font(name="Times New Roman", size=11, bold=True)
+            lbl_slot.alignment = Alignment(horizontal="center", vertical="center")
+            lbl_slot.fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+            lbl_slot.border = grid_border
+            ws.row_dimensions[cur_row].height = 22
+
+            # Hàng MẪU NGÀY
+            lbl_date = ws.cell(row=cur_row + 1, column=1, value="MẪU\nNGÀY")
+            lbl_date.font = Font(name="Times New Roman", size=10, bold=True)
+            lbl_date.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            lbl_date.border = grid_border
+            ws.row_dimensions[cur_row + 1].height = 40
+
+            for offset in range(cols_per_row):
+                s_num = start_slot + offset
+                col_idx = 2 + offset
+                c_slot = ws.cell(row=cur_row, column=col_idx, value=s_num if s_num <= slot_count else "")
+                c_slot.font = Font(name="Times New Roman", size=11, bold=True)
+                c_slot.alignment = Alignment(horizontal="center", vertical="center")
+                c_slot.fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+                c_slot.border = grid_border
+
+                cell_text = ""
+                if s_num <= slot_count and slot_entries.get(s_num):
+                    # Nhóm theo ngày giảm dần hoặc tăng dần của lượt mới nhất
+                    by_date = defaultdict(set)
+                    for item in slot_entries[s_num]:
+                        by_date[item["sample_date"]].add(item["shift"])
+                    latest_dates = sorted(by_date.keys())[-2:] if month_clean else [sorted(by_date.keys())[-1]]
+                    parts = []
+                    for d_str in latest_dates:
+                        shs = sorted(by_date[d_str])
+                        if include_shift:
+                            sh_lbl = "+".join("C1" if s == "CA1" else "C2" for s in shs)
+                            parts.append(f"{_fmt_day_month(d_str)} ({sh_lbl})")
+                        else:
+                            parts.append(_fmt_day_month(d_str))
+                    cell_text = "\n".join(parts)
+
+                c_date = ws.cell(row=cur_row + 1, column=col_idx, value=cell_text)
+                c_date.font = Font(name="Times New Roman", size=10, bold=True)
+                c_date.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                c_date.border = grid_border
+
+            cur_row += 2
+
+        ws.column_dimensions["A"].width = 11
+        for ci in range(2, total_cols + 1):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(ci)].width = 14
+
+        ws.page_setup.paperSize = ws.PAPERSIZE_A5
+        ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1
+        ws.page_margins.left = 0.25
+        ws.page_margins.right = 0.25
+        ws.page_margins.top = 0.25
+        ws.page_margins.bottom = 0.25
+    else:
+        ws.title = "Form_In_A4"
+        num_cycles = max(1, min(24, int(cycle_count or cfg.get("cycles_per_page") or 8)))
+        max_cycle = max([int(l.get("cycle_no") or 1) for l in logs], default=1)
+        start_c = int(cycle_start) if cycle_start and cycle_start >= 1 else max(1, max_cycle - num_cycles + 1)
+        cycles = list(range(start_c, start_c + num_cycles))
+        total_cols = 1 + num_cycles
+
+        # Map (slot_no, cycle_no) -> list of logs
+        cell_map = defaultdict(list)
+        for l in logs:
+            cell_map[(int(l["slot_no"]), int(l.get("cycle_no") or 1))].append(l)
+
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=total_cols)
+        t_cell = ws.cell(row=1, column=1, value=form_title)
+        t_cell.font = Font(name="Times New Roman", size=14, bold=True)
+        t_cell.alignment = Alignment(horizontal="center", vertical="center")
+        t_cell.border = outer_border
+        ws.row_dimensions[1].height = 26
+        for ci in range(2, total_cols + 1):
+            ws.cell(row=1, column=ci).border = grid_border
+
+        for slot in range(1, slot_count + 1):
+            r_idx = slot + 1
+            ws.row_dimensions[r_idx].height = 24
+            c_idx_cell = ws.cell(row=r_idx, column=1, value=slot)
+            c_idx_cell.font = Font(name="Times New Roman", size=11, bold=True)
+            c_idx_cell.alignment = Alignment(horizontal="center", vertical="center")
+            c_idx_cell.fill = PatternFill(start_color="F8FAFC", end_color="F8FAFC", fill_type="solid")
+            c_idx_cell.border = grid_border
+
+            for offset, cyc in enumerate(cycles):
+                col_i = 2 + offset
+                entries = cell_map.get((slot, cyc), [])
+                text = ""
+                if entries:
+                    by_d = defaultdict(set)
+                    for e in entries:
+                        by_d[e["sample_date"]].add(e["shift"])
+                    parts = []
+                    for d_str in sorted(by_d.keys()):
+                        shs = sorted(by_d[d_str])
+                        if include_shift:
+                            sh_lbl = ",".join("C1" if s == "CA1" else "C2" for s in shs)
+                            parts.append(f"{_fmt_short_date(d_str)} ({sh_lbl})")
+                        else:
+                            parts.append(_fmt_short_date(d_str))
+                    text = "\n".join(parts)
+                cell = ws.cell(row=r_idx, column=col_i, value=text)
+                cell.font = Font(name="Times New Roman", size=10)
+                cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+                cell.border = grid_border
+
+        ws.column_dimensions["A"].width = 6
+        for ci in range(2, total_cols + 1):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(ci)].width = 13
+
+        ws.page_setup.paperSize = ws.PAPERSIZE_A4
+        ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 1
+        ws.page_margins.left = 0.3
+        ws.page_margins.right = 0.3
+        ws.page_margins.top = 0.35
+        ws.page_margins.bottom = 0.35
+
+    # Sheet 2: Lịch sử truy xuất chi tiết
+    ws_log = wb.create_sheet(title="Lich_Su_Chi_Tiet")
+    log_headers = [
+        "STT", "Khu Vực", "Ngày Mẫu", "Số Ô", "Ca", "Lượt",
+        "Mác Thép / Số Mẻ", "Người Nhập", "Ghi Chú", "Cập Nhật Lúc",
+    ]
+    ws_log.append(log_headers)
+    h_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
+    h_font = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+    for ci in range(1, len(log_headers) + 1):
+        c = ws_log.cell(row=1, column=ci)
+        c.fill = h_fill
+        c.font = h_font
+        c.alignment = Alignment(horizontal="center", vertical="center")
+
+    for idx, l in enumerate(reversed(logs), 1):
+        shift_lbl = "Ca 1" if l["shift"] == "CA1" else "Ca 2"
+        ws_log.append([
+            idx,
+            l["area_code"],
+            l["sample_date"],
+            l["slot_no"],
+            shift_lbl,
+            l.get("cycle_no") or 1,
+            l.get("heat_grade") or "",
+            l.get("created_by") or "",
+            l.get("note") or "",
+            l.get("updated_at") or l.get("created_at") or "",
+        ])
+    for i, w in enumerate([7, 10, 14, 9, 10, 8, 22, 16, 30, 20], 1):
+        ws_log.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    fname = f"Luu_Mau_{code}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+# Phục vụ giao diện tĩnh & module JS
 os.makedirs(STATIC_DIR, exist_ok=True)
+os.makedirs(JS_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/js", StaticFiles(directory=JS_DIR), name="js")
+if os.path.isdir(DATA_DIR):
+    app.mount("/data", StaticFiles(directory=DATA_DIR), name="data")
 
 
 @app.get("/")
 def serve_index():
+    root_index = os.path.join(BASE_DIR, "index.html")
+    if os.path.exists(root_index):
+        return FileResponse(root_index)
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))

@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Hệ thống Tra cứu Mác Thép & Gang Nội bộ - VICO Foundry</title>
+  <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js" defer></script>
   <style>
     :root {
       --primary: #1e3a8a;
@@ -381,6 +382,172 @@
       .container { margin: 0; max-width: 100%; }
       .card { border: none; box-shadow: none; }
     }
+
+    /* Sample Rack Modules (DISA & Đúc 1) */
+    .kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi-card {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 13px;
+    }
+    .kpi-card.kpi-suggest {
+      background: #fffbeb;
+      border-color: #fcd34d;
+      cursor: pointer;
+      transition: transform 0.12s, box-shadow 0.12s;
+    }
+    .kpi-card.kpi-suggest:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 3px 10px rgba(217, 119, 6, 0.18);
+    }
+    .kpi-lbl { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; }
+    .kpi-val { font-size: 17px; font-weight: 800; color: var(--primary); margin: 2px 0; }
+    .kpi-card.kpi-suggest .kpi-val { color: #b45309; }
+    .kpi-sub { font-size: 11.5px; color: var(--muted); }
+
+    .trace-toolbar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      padding: 12px 14px;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      align-items: end;
+    }
+    .trace-box {
+      padding: 10px 14px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      font-size: 13px;
+    }
+    .trace-found { background: #f0fdf4; border: 1px solid #86efac; }
+    .trace-empty { background: #fffbeb; border: 1px solid #fcd34d; color: #92400e; }
+    .trace-chip {
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12.5px;
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .subview-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed #e2e8f0;
+    }
+    .rack-grid {
+      display: grid;
+      gap: 10px;
+    }
+    @media (max-width: 900px) {
+      .rack-grid { grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)) !important; }
+    }
+    .rack-slot {
+      border: 1.5px solid #cbd5e1;
+      border-radius: 10px;
+      padding: 10px;
+      background: #fff;
+      cursor: pointer;
+      transition: all 0.15s;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .rack-slot:hover {
+      border-color: var(--primary-light);
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.12);
+      transform: translateY(-1px);
+    }
+    .rack-slot.empty { background: #f8fafc; border-style: dashed; }
+    .rack-slot.occupied { background: #ffffff; border-color: #93c5fd; }
+    .rack-slot.is-today { border-color: #16a34a; background: #f0fdf4; }
+    .rack-slot.highlight-slot {
+      border-color: #d97706 !important;
+      background: #fffbeb !important;
+      box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.3);
+    }
+    .slot-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .slot-num {
+      font-weight: 800;
+      font-size: 13px;
+      color: var(--primary);
+      background: #dbeafe;
+      padding: 1px 8px;
+      border-radius: 99px;
+    }
+    .slot-cycle { font-size: 11px; font-weight: 600; color: var(--muted); }
+    .slot-date { font-size: 20px; font-weight: 800; color: #0f172a; line-height: 1.2; margin-top: 2px; }
+    .slot-date-full { font-size: 11px; color: var(--muted); }
+    .slot-shifts { display: flex; gap: 5px; margin-top: 3px; flex-wrap: wrap; }
+    .shift-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 4px;
+    }
+    .shift-pill.done { background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+    .shift-pill.missing { background: #f1f5f9; color: #64748b; border: 1px dashed #cbd5e1; }
+    .slot-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 4px;
+      margin-top: 2px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .slot-grade { font-weight: 700; color: #b45309; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .matrix-table th, .matrix-table td {
+      border: 1px solid #334155 !important;
+      padding: 6px 8px;
+    }
+    .paper-preview-a5, .paper-preview-a4 {
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .shift-radio-group {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .shift-radio-opt {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13px;
+      background: #f8fafc;
+    }
+    .shift-radio-opt:has(input:checked) {
+      border-color: var(--primary-light);
+      background: #eff6ff;
+      color: var(--primary);
+    }
   </style>
 </head>
 <body>
@@ -395,17 +562,23 @@
       </div>
     </div>
     <nav class="nav-tabs">
-      <button class="nav-btn active" onclick="switchTab('tab-search', this)">
+      <button class="nav-btn active" data-tab="tab-search" onclick="switchTab('tab-search', this)">
         🔍 Tra cứu & Quy đổi Mác
       </button>
-      <button class="nav-btn" onclick="switchTab('tab-spectro', this)">
+      <button class="nav-btn" data-tab="tab-spectro" onclick="switchTab('tab-spectro', this)">
         ⚡ Đối sánh Quang phổ Lò nấu
       </button>
-      <button class="nav-btn" onclick="switchTab('tab-compare', this)">
+      <button class="nav-btn" data-tab="tab-compare" onclick="switchTab('tab-compare', this)">
         ⚖️ So sánh Mác <span class="badge-count" id="compare-count">0</span>
       </button>
-      <button class="nav-btn" onclick="switchTab('tab-internal', this)">
+      <button class="nav-btn" data-tab="tab-internal" onclick="switchTab('tab-internal', this)">
         🏭 Quản lý Mác Nội bộ <span class="badge-count" id="internal-count">0</span>
+      </button>
+      <button class="nav-btn" data-tab="tab-sample-disa" onclick="switchTab('tab-sample-disa', this)">
+        📦 Lưu mẫu DISA
+      </button>
+      <button class="nav-btn" data-tab="tab-sample-duc1" onclick="switchTab('tab-sample-duc1', this)">
+        📋 Lưu mẫu Đúc 1
       </button>
       <button class="nav-btn" id="topbar-admin-btn" onclick="handleTopbarAdminClick()" style="background:rgba(255,255,255,0.12); border:1px solid rgba(255,255,255,0.25);">
         🔒 Quản trị (Admin)
@@ -629,7 +802,7 @@
           </div>
         </div>
         <div id="admin-status-banner" style="padding:10px 14px; border-radius:8px; margin-bottom:12px; font-size:13px; background:#f8fafc; border:1px solid #cbd5e1; color:#334155; display:flex; justify-content:space-between; align-items:center;">
-          <span>🔒 <b>Chế độ Tra cứu An toàn (Chỉ đọc)</b>: Đã tích hợp <b>685 mác thép & gang từ sheet 'NCCN-Vật liệu - Mác thép' của VICO</b>. Để tránh làm sai lệch dữ liệu chuẩn của công ty, tính năng thêm/sửa/xóa chỉ dành cho nhân viên chuyên trách có tài khoản Quản trị (Admin).</span>
+          <span>🔒 <b>Chế độ Tra cứu An toàn (Chỉ đọc)</b>: Đã tích hợp danh mục mác thép &amp; gang từ sheet 'NCCN-Vật liệu - Mác thép' của VICO. Để tránh làm sai lệch dữ liệu chuẩn của công ty, tính năng thêm/sửa/xóa chỉ dành cho nhân viên chuyên trách có tài khoản Quản trị (Admin).</span>
         </div>
         <div style="display:grid; grid-template-columns: 2fr 1.5fr auto; gap:10px; margin-bottom:12px; align-items:end;">
           <div class="form-group">
@@ -768,6 +941,16 @@
       </div>
     </section>
 
+    <!-- ==================== TAB 5: LƯU MẪU KIỂM SOÁT DISA (A5) ==================== -->
+    <section id="tab-sample-disa" class="tab-pane">
+      <div id="sample-disa-root"></div>
+    </section>
+
+    <!-- ==================== TAB 6: LƯU MẪU KIỂM SOÁT ĐÚC 1 (A4) ==================== -->
+    <section id="tab-sample-duc1" class="tab-pane">
+      <div id="sample-duc1-root"></div>
+    </section>
+
   </main>
 
   <!-- ==================== MODAL CHI TIẾT MÁC VẬT LIỆU ==================== -->
@@ -860,9 +1043,9 @@
             Để khi Admin bấm Lưu/Xóa ngay trên giao diện Web mà dữ liệu tự động ghi thẳng vào Google Sheet của công ty (không cần mở Google Sheet), hãy thực hiện 1 lần duy nhất (mất ~1 phút):
           </p>
           <ol style="padding-left:18px; margin-bottom:10px; color:#334155;">
-            <li>Mở <a href="https://docs.google.com/spreadsheets/d/1IcZfCBDyr1oQjFc1bkEJ_0ZdO2imQ114SVj0KYR5u4c/edit" target="_blank" style="font-weight:700; color:#2563eb;">File Google Sheet của Công ty</a> $\rightarrow$ Trên menu chọn <b>Tiện ích mở rộng (Extensions) $\rightarrow$ Apps Script</b>.</li>
+            <li>Mở <a href="https://docs.google.com/spreadsheets/d/1IcZfCBDyr1oQjFc1bkEJ_0ZdO2imQ114SVj0KYR5u4c/edit" target="_blank" style="font-weight:700; color:#2563eb;">File Google Sheet của Công ty</a> → Trên menu chọn <b>Tiện ích mở rộng (Extensions) → Apps Script</b>.</li>
             <li>Bấm nút bên dưới để sao chép mã <code>google_apps_script_sync.gs</code>, dán đè vào cửa sổ Apps Script và bấm <b>Lưu (Ctrl+S)</b>.</li>
-            <li>Bấm nút <b>Triển khai (Deploy) $\rightarrow$ Tùy chọn triển khai mới (New deployment)</b> $\rightarrow$ Chọn loại <b>Ứng dụng web (Web app)</b> $\rightarrow$ Mục <i>Ai có quyền truy cập</i> chọn <b>Bất kỳ ai (Anyone)</b> $\rightarrow$ Bấm <b>Triển khai</b>.</li>
+            <li>Bấm nút <b>Triển khai (Deploy) → Tùy chọn triển khai mới (New deployment)</b> → Chọn loại <b>Ứng dụng web (Web app)</b> → Mục <i>Ai có quyền truy cập</i> chọn <b>Bất kỳ ai (Anyone)</b> → Bấm <b>Triển khai</b>.</li>
             <li>Copy đường dẫn <b>URL ứng dụng web</b> (<code>https://script.google.com/macros/s/.../exec</code>) dán vào ô bên dưới và bấm Lưu:</li>
           </ol>
           <div style="margin-bottom:10px;">
@@ -878,6 +1061,194 @@
         <div style="display:flex; justify-content:flex-end; gap:8px;">
           <button class="btn btn-outline" onclick="closeGoogleSheetConfigModal()">Đóng</button>
           <button class="btn btn-primary" onclick="saveGoogleSheetConfig()">💾 Lưu Cấu Hình & Đồng Bộ Ngay</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL CHI TIẾT Ô LƯU MẪU ==================== -->
+  <div class="modal-backdrop" id="slot-detail-modal" onclick="if(event.target===this) SampleRack.closeSlotModal()">
+    <div class="modal-content" style="max-width:780px;">
+      <div class="modal-header">
+        <div>
+          <h2 id="slot-detail-title" style="font-size:17px;">Chi Tiết Ô Lưu Mẫu</h2>
+          <p style="font-size:12px; color:#93c5fd;">Lịch sử các mẫu đã đặt vào ô này theo từng ngày và Ca 1 / Ca 2</p>
+        </div>
+        <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:#475569;" onclick="SampleRack.closeSlotModal()">✖</button>
+      </div>
+      <div class="modal-body" id="slot-detail-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL NHẬP / SỬA MẪU KIỂM SOÁT ==================== -->
+  <div class="modal-backdrop" id="sample-entry-modal" onclick="if(event.target===this) SampleRack.closeEntryModal()">
+    <div class="modal-content" style="max-width:600px;">
+      <div class="modal-header">
+        <div>
+          <h2 id="se-modal-title" style="font-size:17px;">➕ Nhập Mẫu Kiểm Soát</h2>
+          <p style="font-size:12px; color:#93c5fd;">Bắt buộc: Ngày mẫu, Số ô và Ca (Ca 1 / Ca 2 / Cả 2 ca)</p>
+        </div>
+        <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:#475569;" onclick="SampleRack.closeEntryModal()">✖</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="se-edit-id" value="" />
+        <input type="hidden" id="se-area-code" value="DISA" />
+
+        <div id="se-warning-box" style="display:none; padding:10px 12px; border-radius:8px; margin-bottom:12px; background:#fffbeb; border:1px solid #fcd34d; color:#92400e; font-size:12.5px; line-height:1.5;"></div>
+
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:12px;">
+          <div class="form-group">
+            <label>Ngày mẫu (*)</label>
+            <input type="date" id="se-date" onchange="SampleRack.onEntryFieldChanged(true)" />
+          </div>
+          <div class="form-group">
+            <label>Vị trí Số Ô (*)</label>
+            <select id="se-slot" onchange="SampleRack.onEntryFieldChanged(true)"></select>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:12px;">
+          <label>Ca sản xuất (*)</label>
+          <div class="shift-radio-group">
+            <label class="shift-radio-opt" id="se-shift-both-wrap">
+              <input type="radio" name="se-shift-mode" value="BOTH" checked onchange="SampleRack.onEntryFieldChanged(false)" />
+              Cả Ca 1 + Ca 2
+            </label>
+            <label class="shift-radio-opt">
+              <input type="radio" name="se-shift-mode" value="CA1" onchange="SampleRack.onEntryFieldChanged(false)" />
+              Ca 1
+            </label>
+            <label class="shift-radio-opt">
+              <input type="radio" name="se-shift-mode" value="CA2" onchange="SampleRack.onEntryFieldChanged(false)" />
+              Ca 2
+            </label>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns: 1.4fr 1fr 0.7fr; gap:10px; margin-bottom:12px;">
+          <div class="form-group">
+            <label>Mác thép / Số mẻ nấu (tùy chọn)</label>
+            <input type="text" id="se-heat" placeholder="VD: WCB - Mẻ 05" />
+          </div>
+          <div class="form-group">
+            <label>Người nhập (tùy chọn)</label>
+            <input type="text" id="se-operator" placeholder="VD: Nguyễn Văn A" />
+          </div>
+          <div class="form-group">
+            <label>Lượt xoay vòng</label>
+            <input type="number" id="se-cycle" min="1" max="999" value="1" />
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:14px;">
+          <label>Ghi chú thêm (tùy chọn)</label>
+          <textarea id="se-note" rows="2" placeholder="Ghi chú đặc biệt về mẫu lưu..."></textarea>
+        </div>
+
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-outline" onclick="SampleRack.closeEntryModal()">Hủy</button>
+          <button class="btn btn-primary" onclick="SampleRack.saveEntryModal()">💾 Lưu Mẫu Kiểm Soát</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL MỞ KHÓA PIN KCS / XƯỞNG ==================== -->
+  <div class="modal-backdrop" id="kcs-login-modal" onclick="if(event.target===this) SampleRack.closeKcsLoginModal()">
+    <div class="modal-content" style="max-width:420px;">
+      <div class="modal-header">
+        <div>
+          <h2 style="font-size:17px;">🔑 Mở Khóa Nhập Mẫu (PIN KCS / Xưởng)</h2>
+          <p style="font-size:12px; color:#93c5fd;">Dành cho nhân viên KCS / Lò nấu ghi nhận mẫu lưu hàng ngày</p>
+        </div>
+        <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:#475569;" onclick="SampleRack.closeKcsLoginModal()">✖</button>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:13px; color:var(--muted); margin-bottom:12px;">
+          Nhập mã PIN KCS/Xưởng để mở khóa tính năng <b>Nhập mẫu mới &amp; Bổ sung Ca 1 / Ca 2</b> cho DISA và Đúc 1.
+        </p>
+        <div class="form-group" style="margin-bottom:14px;">
+          <label>Mã PIN KCS / Xưởng</label>
+          <input type="password" id="kcs-pin-input" placeholder="Nhập mã PIN KCS..." onkeydown="if(event.key==='Enter') SampleRack.submitKcsLogin()" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-outline" onclick="SampleRack.closeKcsLoginModal()">Hủy</button>
+          <button class="btn btn-primary" onclick="SampleRack.submitKcsLogin()">🔓 Mở Khóa Nhập Mẫu</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL ADMIN ĐỔI PIN KCS ==================== -->
+  <div class="modal-backdrop" id="kcs-change-pin-modal" onclick="if(event.target===this) SampleRack.closeChangeKcsPinModal()">
+    <div class="modal-content" style="max-width:420px;">
+      <div class="modal-header">
+        <div>
+          <h2 style="font-size:17px;">🔐 Đổi Mã PIN Nhập Mẫu KCS / Xưởng</h2>
+          <p style="font-size:12px; color:#93c5fd;">Chỉ Quản trị viên (Admin) có quyền thay đổi mã PIN này</p>
+        </div>
+        <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:#475569;" onclick="SampleRack.closeChangeKcsPinModal()">✖</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group" style="margin-bottom:10px;">
+          <label>Mã PIN KCS mới (tối thiểu 4 ký tự)</label>
+          <input type="password" id="kcs-new-pin" placeholder="Nhập mã PIN mới..." />
+        </div>
+        <div class="form-group" style="margin-bottom:14px;">
+          <label>Xác nhận mã PIN mới</label>
+          <input type="password" id="kcs-confirm-pin" placeholder="Nhập lại mã PIN mới..." onkeydown="if(event.key==='Enter') SampleRack.submitChangeKcsPin()" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-outline" onclick="SampleRack.closeChangeKcsPinModal()">Hủy</button>
+          <button class="btn btn-success" onclick="SampleRack.submitChangeKcsPin()">💾 Lưu Mã PIN KCS</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL ADMIN CẤU HÌNH GIÁ LƯU MẪU ==================== -->
+  <div class="modal-backdrop" id="sample-config-modal" onclick="if(event.target===this) SampleRack.closeConfigModal()">
+    <div class="modal-content" style="max-width:500px;">
+      <div class="modal-header">
+        <div>
+          <h2 style="font-size:17px;">⚙️ Cấu Hình Giá Lưu Mẫu (Admin)</h2>
+          <p style="font-size:12px; color:#93c5fd;">Điều chỉnh số ô và bố cục biểu mẫu in Excel</p>
+        </div>
+        <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:#475569;" onclick="SampleRack.closeConfigModal()">✖</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="sc-area-code" value="DISA" />
+        <div class="form-group" style="margin-bottom:10px;">
+          <label>Tiêu đề biểu mẫu in</label>
+          <input type="text" id="sc-title" placeholder="BẢNG LƯU MẪU PHÂN TÍCH" />
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:12px; margin-bottom:10px;">
+          <div class="form-group">
+            <label>Tổng số ô trên giá/khay (1 – 200)</label>
+            <input type="number" id="sc-slot-count" min="1" max="200" value="18" />
+          </div>
+          <div class="form-group">
+            <label>Khổ giấy in mặc định</label>
+            <select id="sc-paper-size">
+              <option value="A5_LANDSCAPE">A5 Nằm ngang (DISA)</option>
+              <option value="A4_PORTRAIT">A4 Đứng (Đúc 1)</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-group" id="sc-cols-group" style="margin-bottom:10px;">
+          <label>Số ô mỗi hàng trên biểu mẫu A5 (DISA)</label>
+          <input type="number" id="sc-cols-per-row" min="1" max="24" value="6" />
+        </div>
+        <div class="form-group" id="sc-cycles-group" style="margin-bottom:10px;">
+          <label>Số cột lượt xoay vòng trên 1 trang A4 (Đúc 1)</label>
+          <input type="number" id="sc-cycles-per-page" min="1" max="24" value="8" />
+        </div>
+        <p style="font-size:12px; color:var(--muted); margin-bottom:14px;">
+          ℹ️ Khi giảm tổng số ô, dữ liệu lịch sử cũ của các ô lớn hơn vẫn được giữ nguyên để truy xuất.
+        </p>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-outline" onclick="SampleRack.closeConfigModal()">Hủy</button>
+          <button class="btn btn-primary" onclick="SampleRack.saveConfigModal()">💾 Lưu Cấu Hình</button>
         </div>
       </div>
     </div>
@@ -987,7 +1358,7 @@
           banner.style.borderColor = '#cbd5e1';
           banner.style.color = '#334155';
           banner.innerHTML = `
-            <span>🔒 <b>Chế độ Tra cứu An toàn (Chỉ đọc)</b>: Đã tích hợp <b>685 mác thép & gang từ sheet 'NCCN-Vật liệu - Mác thép' của VICO</b>. Để tránh người dùng thông thường làm hư hại dữ liệu, tính năng thêm/sửa/xóa chỉ mở khi đăng nhập quyền Quản trị (Admin).</span>
+            <span>🔒 <b>Chế độ Tra cứu An toàn (Chỉ đọc)</b>: Đã tích hợp <b>${META.internal_materials || 685} mác thép &amp; gang từ sheet 'NCCN-Vật liệu - Mác thép' của VICO</b>. Để tránh người dùng thông thường làm hư hại dữ liệu, tính năng thêm/sửa/xóa chỉ mở khi đăng nhập quyền Quản trị (Admin).</span>
           `;
         }
       }
@@ -998,12 +1369,15 @@
       if (allInternalItems && allInternalItems.length) {
         renderInternalPage(currentInternalPage);
       }
+      if (window.SampleRack && typeof window.SampleRack.onAdminStateChanged === 'function') {
+        window.SampleRack.onAdminStateChanged();
+      }
     }
 
     function handleTopbarAdminClick() {
       if (isAdmin) {
-        const navBtns = document.querySelectorAll('.nav-btn');
-        switchTab('tab-internal', navBtns[3]);
+        const internalBtn = document.querySelector('.nav-btn[data-tab="tab-internal"]');
+        switchTab('tab-internal', internalBtn);
       } else {
         openAdminModal();
       }
@@ -1092,9 +1466,11 @@
           return alert('Mật khẩu hiện tại không đúng!');
         }
         const newHash = await sha256Hex(newPw);
+        const cloudRes = await pushToGoogleSheetCloud('change_password', { new_hash: newHash }, oldHash);
         localStorage.setItem(ADMIN_HASH_STORAGE_KEY, newHash);
-        await pushToGoogleSheetCloud('change_password', { new_hash: newHash });
-        alert('Đã cập nhật mật khẩu Quản trị viên thành công!');
+        alert(cloudRes.synced
+          ? 'Đã cập nhật mật khẩu Quản trị viên và đồng bộ lên Google Sheet thành công!'
+          : 'Đã cập nhật mật khẩu Quản trị viên trên máy này!');
       }
       closeAdminModal();
     }
@@ -1233,13 +1609,13 @@
       return results;
     }
 
-    async function pushToGoogleSheetCloud(action, payloadObj) {
+    async function pushToGoogleSheetCloud(action, payloadObj, overrideAdminHash = null) {
       const gasUrl = getGasWebAppUrl();
       if (!gasUrl) return { synced: false, reason: 'no_url' };
       try {
         const bodyData = {
           action,
-          admin_hash: getLocalAdminHash(),
+          admin_hash: overrideAdminHash !== null ? overrideAdminHash : getLocalAdminHash(),
           ...payloadObj
         };
         const res = await fetch(gasUrl, {
@@ -1302,6 +1678,9 @@
                   syncedCount++;
                 });
               }
+              if (data.sample_rack && window.SampleRack && typeof window.SampleRack.applyCloudData === 'function') {
+                window.SampleRack.applyCloudData(data.sample_rack);
+              }
             }
           } catch (e) {
             console.warn('Fallback sang đọc trực tiếp CSV từ Google Sheet:', e);
@@ -1315,9 +1694,9 @@
             stt: String(sr.stt || '').trim(),
             code: String(sr.code || '').trim(),
             name: String(sr.name || '').trim(),
-            stdHint: String(sr.standard_hint || '').trim(),
-            chemRaw: String(sr.chem_raw || '').trim(),
-            mechRaw: String(sr.mech_raw || '').trim(),
+            stdHint: String(sr.std_hint || sr.standard_hint || '').trim(),
+            chemRaw: String(sr.chem || sr.chem_raw || '').trim(),
+            mechRaw: String(sr.mech || sr.mech_raw || '').trim(),
             noteRaw: String(sr.note || '').trim(),
             group: String(sr.group || '').trim()
           }));
@@ -1657,6 +2036,9 @@
 
       restoreAdminSession();
       await doSearch(1);
+      if (window.SampleRack && typeof window.SampleRack.init === 'function') {
+        await window.SampleRack.init();
+      }
       // Tự động đồng bộ ngầm với Google Sheet 'NCCN-Vật liệu - Mác thép' ngay khi mở trang
       if (!BACKEND_MODE) {
         syncFromGoogleSheet(true);
@@ -1671,6 +2053,8 @@
 
       if (tabId === 'tab-compare') renderCompareTab();
       if (tabId === 'tab-internal') loadInternalList();
+      if (tabId === 'tab-sample-disa' && window.SampleRack) window.SampleRack.onTabOpen('DISA');
+      if (tabId === 'tab-sample-duc1' && window.SampleRack) window.SampleRack.onTabOpen('DUC1');
     }
 
     function toggleAdvFilter() {
@@ -2269,13 +2653,15 @@
       if (idx >= 0) {
         compareList.splice(idx, 1);
       } else {
-        if (compareList.length >= 5) {
-          return alert('Tối đa so sánh 5 mác vật liệu cùng lúc để bảng hiển thị rõ nhất.');
+        if (compareList.length >= 6) {
+          return alert('Tối đa so sánh 6 mác vật liệu cùng lúc để bảng hiển thị rõ nhất.');
         }
         compareList.push(vkKey);
       }
       document.getElementById('compare-count').textContent = compareList.length;
-      doSearch(currentPage);
+      if (document.getElementById('tab-search').classList.contains('active')) {
+        doSearch(currentPage);
+      }
     }
 
     function clearCompare() {
@@ -2674,8 +3060,8 @@
     function cloneToInternal(d) {
       if (!isAdmin) return openAdminModal();
       closeDetailModal();
-      const navBtns = document.querySelectorAll('.nav-btn');
-      switchTab('tab-internal', navBtns[3]);
+      const internalBtn = document.querySelector('.nav-btn[data-tab="tab-internal"]');
+      switchTab('tab-internal', internalBtn);
       openInternalForm(`📋 Tạo Mác Nội Bộ từ mác gốc: ${d.material} (${d.standard})`);
       document.getElementById('edit-vk-key').value = '';
       document.getElementById('edit-equiv-vk').value = d.vk_key;
@@ -2831,6 +3217,8 @@
 
     window.addEventListener('DOMContentLoaded', initApp);
   </script>
+  <script src="js/sample-excel.js"></script>
+  <script src="js/sample-rack.js"></script>
 </body>
 </html>
 

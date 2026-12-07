@@ -1,0 +1,1442 @@
+/**
+ * Module Quản lý Giá/Khay Lưu Mẫu Kiểm Soát (DISA A5 & Đúc 1 A4)
+ * Hỗ trợ: Ca 1 + Ca 2, PIN KCS/Xưởng riêng, Admin cấu hình số ô động,
+ * Truy xuất theo ngày/ô/ca, Biểu mẫu giấy, Nhật ký lịch sử & Đồng bộ 2 chiều.
+ */
+(function (global) {
+  'use strict';
+
+  // SHA-256('123456')
+  const DEFAULT_KCS_PIN_HASH = '8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92';
+  const KCS_PIN_HASH_STORAGE_KEY = 'VICO_KCS_PIN_HASH_V1';
+  const KCS_SESSION_KEY = 'VICO_KCS_SESSION_V1';
+  const SAMPLE_CACHE_KEY = 'VICO_SAMPLE_RACK_CACHE_V1';
+  const OPERATOR_STORAGE_KEY = 'VICO_SAMPLE_LAST_OPERATOR_V1';
+
+  const DEFAULT_CONFIGS = {
+    DISA: {
+      area_code: 'DISA',
+      area_name: 'Khu vực DISA',
+      form_title: 'BẢNG LƯU MẪU PHÂN TÍCH',
+      slot_count: 18,
+      paper_size: 'A5_LANDSCAPE',
+      cols_per_row: 6,
+      cycles_per_page: 1,
+      updated_at: ''
+    },
+    DUC1: {
+      area_code: 'DUC1',
+      area_name: 'Khu vực Đúc 1',
+      form_title: 'GIÁ LƯU MẪU KIỂM SOÁT',
+      slot_count: 24,
+      paper_size: 'A4_PORTRAIT',
+      cols_per_row: 6,
+      cycles_per_page: 8,
+      updated_at: ''
+    }
+  };
+
+  let isKcsUnlocked = false;
+  let kcsToken = '';
+
+  const STATE = {
+    configs: {
+      DISA: { ...DEFAULT_CONFIGS.DISA },
+      DUC1: { ...DEFAULT_CONFIGS.DUC1 }
+    },
+    logs: [],
+    loaded: false,
+    lastSync: '',
+    ui: {
+      DISA: {
+        view: 'rack',
+        traceDate: '',
+        traceMonth: '',
+        traceSlot: '',
+        traceShift: '',
+        traceQ: '',
+        matrixMonth: new Date().toISOString().slice(0, 7),
+        includeShift: true,
+        highlightSlot: null,
+        cycleStart: null
+      },
+      DUC1: {
+        view: 'rack',
+        traceDate: '',
+        traceMonth: '',
+        traceSlot: '',
+        traceShift: '',
+        traceQ: '',
+        matrixMonth: '',
+        includeShift: true,
+        highlightSlot: null,
+        cycleStart: null
+      }
+    }
+  };
+
+  function esc(str) {
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>"']/g, m => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[m]));
+  }
+
+  function todayIso() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function fmtDateVi(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '—';
+    const [y, m, d] = iso.split('-');
+    return `${d}/${m}/${y}`;
+  }
+
+  function fmtShortVi(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '—';
+    const [y, m, d] = iso.split('-');
+    return `${parseInt(d, 10)}/${parseInt(m, 10)}/${y.slice(2)}`;
+  }
+
+  function fmtDayMonthVi(iso) {
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso || '—';
+    const [, m, d] = iso.split('-');
+    return `${d}/${m}`;
+  }
+
+  function isAdminActive() {
+    return typeof isAdmin !== 'undefined' && !!isAdmin;
+  }
+
+  function canEditSamples() {
+    return isAdminActive() || isKcsUnlocked;
+  }
+
+  function getLocalKcsPinHash() {
+    return localStorage.getItem(KCS_PIN_HASH_STORAGE_KEY) || DEFAULT_KCS_PIN_HASH;
+  }
+
+  function restoreKcsSession() {
+    try {
+      const raw = sessionStorage.getItem(KCS_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.unlocked) {
+          isKcsUnlocked = true;
+          kcsToken = parsed.token || '';
+        }
+      }
+    } catch (e) {}
+  }
+
+  function saveCacheToStorage() {
+    try {
+      localStorage.setItem(SAMPLE_CACHE_KEY, JSON.stringify({
+        configs: STATE.configs,
+        logs: STATE.logs,
+        lastSync: STATE.lastSync
+      }));
+    } catch (e) {}
+  }
+
+  function loadCacheFromStorage() {
+    try {
+      const raw = localStorage.getItem(SAMPLE_CACHE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.configs) {
+        ['DISA', 'DUC1'].forEach(code => {
+          if (parsed.configs[code]) {
+            STATE.configs[code] = { ...DEFAULT_CONFIGS[code], ...parsed.configs[code] };
+          }
+        });
+      }
+      if (Array.isArray(parsed.logs)) {
+        STATE.logs = parsed.logs.filter(l => l && !Number(l.deleted));
+      }
+      if (parsed.lastSync) STATE.lastSync = parsed.lastSync;
+    } catch (e) {}
+  }
+
+  function normalizeLogItem(raw) {
+    if (!raw) return null;
+    const areaCode = String(raw.area_code || '').trim().toUpperCase();
+    const sampleDate = String(raw.sample_date || '').trim().slice(0, 10);
+    const slotNo = Number(raw.slot_no) || 0;
+    const shift = String(raw.shift || 'CA1').trim().toUpperCase();
+    if (!['DISA', 'DUC1'].includes(areaCode) || !sampleDate || slotNo < 1) return null;
+    return {
+      id: String(raw.id || `${areaCode}_${sampleDate.replace(/-/g, '')}_${slotNo}_${shift}`),
+      area_code: areaCode,
+      sample_date: sampleDate,
+      slot_no: slotNo,
+      shift: shift === 'CA2' ? 'CA2' : 'CA1',
+      cycle_no: Math.max(1, Number(raw.cycle_no) || 1),
+      heat_grade: String(raw.heat_grade || '').trim(),
+      note: String(raw.note || '').trim(),
+      created_by: String(raw.created_by || '').trim(),
+      created_at: String(raw.created_at || ''),
+      updated_at: String(raw.updated_at || ''),
+      deleted: Number(raw.deleted) ? 1 : 0
+    };
+  }
+
+  function applyCloudData(sampleRackData) {
+    if (!sampleRackData) return;
+    if (Array.isArray(sampleRackData.configs)) {
+      sampleRackData.configs.forEach(c => {
+        const code = String(c.area_code || '').trim().toUpperCase();
+        if (code === 'DISA' || code === 'DUC1') {
+          STATE.configs[code] = { ...DEFAULT_CONFIGS[code], ...c, area_code: code };
+        }
+      });
+    }
+    if (Array.isArray(sampleRackData.logs)) {
+      const cloudMap = new Map();
+      sampleRackData.logs.forEach(raw => {
+        const it = normalizeLogItem(raw);
+        if (it) cloudMap.set(it.id, it);
+      });
+      // Merge giữ lại bản ghi local mới tạo chưa đồng bộ lên cloud (nếu có pending)
+      const merged = [];
+      const seen = new Set();
+      cloudMap.forEach(it => {
+        if (!it.deleted) merged.push(it);
+        seen.add(it.id);
+      });
+      STATE.logs.forEach(localIt => {
+        if (!seen.has(localIt.id) && localIt._pendingSync && !localIt.deleted) {
+          merged.push(localIt);
+        }
+      });
+      STATE.logs = merged;
+    }
+    STATE.loaded = true;
+    STATE.lastSync = new Date().toLocaleTimeString('vi-VN');
+    saveCacheToStorage();
+    renderAllAreas();
+  }
+
+  function getAreaLogs(areaCode) {
+    return STATE.logs
+      .filter(l => l.area_code === areaCode && !l.deleted)
+      .sort((a, b) =>
+        b.sample_date.localeCompare(a.sample_date) ||
+        (b.cycle_no - a.cycle_no) ||
+        (b.slot_no - a.slot_no) ||
+        a.shift.localeCompare(b.shift)
+      );
+  }
+
+  /**
+   * Tính trạng thái hiện tại trên từng ô của giá/khay
+   * Ô đang giữ mẫu có (sample_date lớn nhất, cycle_no lớn nhất) tại ô đó.
+   */
+  function getCurrentSlotHolders(areaCode) {
+    const logs = getAreaLogs(areaCode);
+    const holders = {}; // slot_no -> { latestDate, cycleNo, ca1: log|null, ca2: log|null, historyCount }
+    const countBySlot = {};
+
+    logs.forEach(l => {
+      countBySlot[l.slot_no] = (countBySlot[l.slot_no] || 0) + 1;
+      const cur = holders[l.slot_no];
+      if (!cur) {
+        holders[l.slot_no] = {
+          latestDate: l.sample_date,
+          cycleNo: l.cycle_no,
+          ca1: l.shift === 'CA1' ? l : null,
+          ca2: l.shift === 'CA2' ? l : null,
+          historyCount: 0
+        };
+      } else {
+        const cmpDate = l.sample_date.localeCompare(cur.latestDate);
+        if (cmpDate > 0 || (cmpDate === 0 && l.cycle_no > cur.cycleNo)) {
+          holders[l.slot_no] = {
+            latestDate: l.sample_date,
+            cycleNo: l.cycle_no,
+            ca1: l.shift === 'CA1' ? l : null,
+            ca2: l.shift === 'CA2' ? l : null,
+            historyCount: 0
+          };
+        } else if (cmpDate === 0 && l.cycle_no === cur.cycleNo) {
+          if (l.shift === 'CA1' && !cur.ca1) cur.ca1 = l;
+          if (l.shift === 'CA2' && !cur.ca2) cur.ca2 = l;
+        }
+      }
+    });
+
+    Object.keys(holders).forEach(s => {
+      holders[s].historyCount = countBySlot[s] || 0;
+    });
+    return holders;
+  }
+
+  function isLogCurrentlyOnRack(logItem, holders) {
+    const h = holders[logItem.slot_no];
+    if (!h) return false;
+    return h.latestDate === logItem.sample_date && h.cycleNo === logItem.cycle_no;
+  }
+
+  function getSuggestedNextEntry(areaCode, targetDate = todayIso()) {
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const slotCount = Math.max(1, Number(cfg.slot_count) || 18);
+    const logs = getAreaLogs(areaCode);
+    if (!logs.length) {
+      return { slotNo: 1, shiftMode: 'BOTH', cycleNo: 1, reason: 'Chưa có mẫu nào — bắt đầu từ Ô 1' };
+    }
+
+    const latest = logs[0];
+    const sameLatestSlotLogs = logs.filter(
+      l => l.sample_date === latest.sample_date && l.slot_no === latest.slot_no && l.cycle_no === latest.cycle_no
+    );
+    const hasCa1 = sameLatestSlotLogs.some(l => l.shift === 'CA1');
+    const hasCa2 = sameLatestSlotLogs.some(l => l.shift === 'CA2');
+
+    if (targetDate === latest.sample_date && (!hasCa1 || !hasCa2)) {
+      const missingShift = !hasCa1 ? 'CA1' : 'CA2';
+      return {
+        slotNo: latest.slot_no,
+        shiftMode: missingShift,
+        cycleNo: latest.cycle_no,
+        reason: `Ngày ${fmtDayMonthVi(targetDate)} Ô ${latest.slot_no} đã có ${hasCa1 ? 'Ca 1' : 'Ca 2'}, gợi ý bổ sung ${missingShift === 'CA1' ? 'Ca 1' : 'Ca 2'}`
+      };
+    }
+
+    const nextSlot = (latest.slot_no % slotCount) + 1;
+    const holders = getCurrentSlotHolders(areaCode);
+    const nextHolder = holders[nextSlot];
+    const nextCycle = nextHolder ? (nextHolder.cycleNo + 1) : Math.max(1, latest.cycle_no);
+
+    return {
+      slotNo: nextSlot,
+      shiftMode: 'BOTH',
+      cycleNo: nextCycle,
+      reason: `Mẫu gần nhất ở Ô ${latest.slot_no} (${fmtDayMonthVi(latest.sample_date)}) → gợi ý Ô ${nextSlot}`
+    };
+  }
+
+  function suggestCycleForSlot(areaCode, slotNo, sampleDate) {
+    const logs = getAreaLogs(areaCode);
+    const sameDateSlot = logs.find(l => l.slot_no === slotNo && l.sample_date === sampleDate);
+    if (sameDateSlot) return sameDateSlot.cycle_no;
+
+    const holders = getCurrentSlotHolders(areaCode);
+    const h = holders[slotNo];
+    if (h) return h.cycleNo + 1;
+
+    const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
+    return maxCycle;
+  }
+
+  // ==================== ĐỒNG BỘ BACKEND / CLOUD ====================
+  async function loadFromServerOrCloud(silent = true) {
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      try {
+        const res = await fetch('/api/sample-rack/data');
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.status === 'ok') {
+            applyCloudData(data);
+            return;
+          }
+        }
+      } catch (e) {
+        console.warn('Không tải được dữ liệu lưu mẫu từ Backend:', e);
+      }
+      return;
+    }
+
+    if (typeof syncFromGoogleSheet === 'function' && !silent) {
+      await syncFromGoogleSheet(false);
+    }
+  }
+
+  async function syncAreaCloudNow(areaCode) {
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      await loadFromServerOrCloud(false);
+      alert(`Đã làm mới dữ liệu Lưu mẫu ${areaCode} từ máy chủ!`);
+    } else if (typeof syncFromGoogleSheet === 'function') {
+      await syncFromGoogleSheet(false);
+      renderArea(areaCode);
+    }
+  }
+
+  // ==================== RENDER GIAO DIỆN 2 MENU ====================
+  function renderArea(areaCode) {
+    const containerId = areaCode === 'DISA' ? 'sample-disa-root' : 'sample-duc1-root';
+    const root = document.getElementById(containerId);
+    if (!root) return;
+
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const ui = STATE.ui[areaCode];
+    const logs = getAreaLogs(areaCode);
+    const holders = getCurrentSlotHolders(areaCode);
+    const slotCount = Math.max(1, Number(cfg.slot_count) || (areaCode === 'DISA' ? 18 : 24));
+    const occupiedCount = Object.keys(holders).filter(s => Number(s) <= slotCount).length;
+    const latest = logs[0] || null;
+    const suggestion = getSuggestedNextEntry(areaCode, todayIso());
+    const editable = canEditSamples();
+    const adminOn = isAdminActive();
+
+    const paperLabel = cfg.paper_size === 'A5_LANDSCAPE' ? 'Khổ A5 Ngang' : 'Khổ A4 Dọc';
+    const roleBadge = adminOn
+      ? `<span class="badge" style="background:#15803d; color:#fff;">🛡️ Admin Toàn Quyền</span>`
+      : isKcsUnlocked
+        ? `<span class="badge" style="background:#0284c7; color:#fff;">🔓 Đã mở khóa KCS / Xưởng</span>`
+        : `<span class="badge" style="background:#e2e8f0; color:#334155;">🔒 Chế độ Chỉ Xem</span>`;
+
+    // Traceability filter
+    const traceMatches = filterLogsByUi(logs, ui);
+    let traceHighlightHtml = '';
+    if (ui.traceDate) {
+      const dayHits = logs.filter(l => l.sample_date === ui.traceDate);
+      if (dayHits.length) {
+        traceHighlightHtml = `
+          <div class="trace-box trace-found">
+            <div style="font-weight:700; color:#166534; margin-bottom:6px;">
+              🔎 Kết quả truy xuất ngày <b>${fmtDateVi(ui.traceDate)}</b> (${dayHits.length} bản ghi):
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">
+              ${dayHits.map(h => {
+                const onRack = isLogCurrentlyOnRack(h, holders);
+                const curHolder = holders[h.slot_no];
+                const statusTxt = onRack
+                  ? `<span style="color:#15803d; font-weight:700;">✅ Đang còn trên giá</span>`
+                  : `<span style="color:#b45309; font-weight:700;">⚠️ Đã thay bởi mẫu ${fmtDateVi(curHolder ? curHolder.latestDate : '')}</span>`;
+                return `
+                  <div class="trace-chip">
+                    <b>Ô số ${h.slot_no}</b> • ${h.shift === 'CA1' ? 'Ca 1' : 'Ca 2'} (Lượt ${h.cycle_no})
+                    ${h.heat_grade ? ` • Mác/Mẻ: <b>${esc(h.heat_grade)}</b>` : ''}
+                    • ${statusTxt}
+                    <button class="btn btn-outline btn-sm" style="margin-left:6px; padding:2px 8px;" onclick="SampleRack.focusSlot('${areaCode}', ${h.slot_no})">Xem ô</button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      } else {
+        traceHighlightHtml = `
+          <div class="trace-box trace-empty">
+            ⚠️ Không có mẫu nào được ghi nhận vào ngày <b>${fmtDateVi(ui.traceDate)}</b> tại khu vực ${esc(cfg.area_name)}.
+          </div>
+        `;
+      }
+    }
+
+    root.innerHTML = `
+      <div class="card">
+        <div class="card-title">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <span>${areaCode === 'DISA' ? '📦' : '📋'} ${esc(cfg.form_title)} — ${esc(cfg.area_name)}</span>
+            <span class="badge badge-std">${slotCount} Ô (${paperLabel})</span>
+            ${roleBadge}
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            ${!editable
+              ? `<button class="btn btn-primary btn-sm" onclick="SampleRack.openKcsLoginModal()">🔑 Mở Khóa Nhập Mẫu (PIN KCS)</button>`
+              : `<button class="btn btn-accent btn-sm" onclick="SampleRack.openQuickEntry('${areaCode}')">➕ Nhập Mẫu Mới (Ô ${suggestion.slotNo})</button>`
+            }
+            ${isKcsUnlocked && !adminOn
+              ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.logoutKcs()">🔒 Khóa PIN KCS</button>`
+              : ''
+            }
+            <button class="btn btn-outline btn-sm" onclick="SampleRack.syncNow('${areaCode}')" style="border-color:#16a34a; color:#15803d; background:#f0fdf4;">🔄 Đồng bộ Online</button>
+            <button class="btn btn-success btn-sm" onclick="SampleRack.exportExcel('${areaCode}')">📥 Xuất Excel (${areaCode === 'DISA' ? 'A5 Ngang' : 'A4 Dọc'})</button>
+            <button class="btn btn-primary btn-sm" onclick="SampleRack.printSheet('${areaCode}')">🖨️ In Form (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
+            ${adminOn
+              ? `<button class="btn btn-outline btn-sm" style="border-color:#d97706; color:#b45309;" onclick="SampleRack.openConfigModal('${areaCode}')">⚙️ Cấu hình số ô (${slotCount})</button>
+                 <button class="btn btn-outline btn-sm" onclick="SampleRack.openChangeKcsPinModal()">🔐 Đổi PIN KCS</button>`
+              : ''
+            }
+          </div>
+        </div>
+
+        <!-- 4 Thẻ thống kê nhanh -->
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-lbl">Tổng Số Ô Cấu Hình</div>
+            <div class="kpi-val">${slotCount} Ô</div>
+            <div class="kpi-sub">${paperLabel} • ${adminOn ? 'Admin có thể đổi' : 'Quản lý bởi Admin'}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Ô Đang Lưu Mẫu</div>
+            <div class="kpi-val">${occupiedCount} / ${slotCount}</div>
+            <div class="kpi-sub">Tổng cộng ${logs.length} lượt mẫu (Ca 1 + Ca 2)</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Mẫu Nhập Gần Nhất</div>
+            <div class="kpi-val">${latest ? `Ô ${latest.slot_no} (${fmtDayMonthVi(latest.sample_date)})` : 'Chưa có'}</div>
+            <div class="kpi-sub">${latest ? `${latest.shift === 'CA1' ? 'Ca 1' : 'Ca 2'} • Lượt ${latest.cycle_no}${latest.heat_grade ? ' • ' + esc(latest.heat_grade) : ''}` : 'Bấm ô bất kỳ để bắt đầu'}</div>
+          </div>
+          <div class="kpi-card kpi-suggest" onclick="${editable ? `SampleRack.openQuickEntry('${areaCode}')` : `SampleRack.openKcsLoginModal()`}">
+            <div class="kpi-lbl">Gợi Ý Nhập Tiếp Theo</div>
+            <div class="kpi-val">Ô ${suggestion.slotNo} (${suggestion.shiftMode === 'BOTH' ? 'Ca 1 + Ca 2' : (suggestion.shiftMode === 'CA1' ? 'Ca 1' : 'Ca 2')})</div>
+            <div class="kpi-sub">${esc(suggestion.reason)}</div>
+          </div>
+        </div>
+
+        <!-- Thanh Truy xuất nhanh -->
+        <div class="trace-toolbar">
+          <div class="form-group">
+            <label>🔎 Truy xuất theo Ngày mẫu</label>
+            <input type="date" value="${esc(ui.traceDate)}" onchange="SampleRack.setFilter('${areaCode}', 'traceDate', this.value)" />
+          </div>
+          <div class="form-group">
+            <label>Lọc theo Tháng</label>
+            <input type="month" value="${esc(ui.traceMonth)}" onchange="SampleRack.setFilter('${areaCode}', 'traceMonth', this.value)" />
+          </div>
+          <div class="form-group">
+            <label>Số Ô (1 → ${slotCount})</label>
+            <input type="number" min="1" max="200" placeholder="Tất cả ô" value="${esc(ui.traceSlot)}" oninput="SampleRack.setFilter('${areaCode}', 'traceSlot', this.value)" />
+          </div>
+          <div class="form-group">
+            <label>Ca làm việc</label>
+            <select onchange="SampleRack.setFilter('${areaCode}', 'traceShift', this.value)">
+              <option value="" ${ui.traceShift === '' ? 'selected' : ''}>Tất cả (Ca 1 + Ca 2)</option>
+              <option value="CA1" ${ui.traceShift === 'CA1' ? 'selected' : ''}>Chỉ Ca 1</option>
+              <option value="CA2" ${ui.traceShift === 'CA2' ? 'selected' : ''}>Chỉ Ca 2</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Tìm Mác thép / Mẻ / Ghi chú / Người nhập</label>
+            <input type="text" placeholder="VD: WCB, FCD450, mẻ 12..." value="${esc(ui.traceQ)}" oninput="SampleRack.setFilter('${areaCode}', 'traceQ', this.value)" />
+          </div>
+          <div style="display:flex; gap:6px; align-items:end;">
+            <button class="btn btn-outline btn-sm" onclick="SampleRack.resetFilters('${areaCode}')">↺ Xóa lọc</button>
+          </div>
+        </div>
+
+        ${traceHighlightHtml}
+
+        <!-- Sub-tabs chuyển đổi góc nhìn -->
+        <div class="subview-bar">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="pill ${ui.view === 'rack' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'rack')">🧱 Sơ Đồ Giá / Khay (${slotCount} Ô)</button>
+            <button class="pill ${ui.view === 'matrix' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'matrix')">📄 Xem Dạng Biểu Mẫu Giấy (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
+            <button class="pill ${ui.view === 'history' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'history')">📜 Nhật Ký Truy Xuất (${traceMatches.length})</button>
+          </div>
+          <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; color:var(--muted); cursor:pointer;">
+            <input type="checkbox" ${ui.includeShift ? 'checked' : ''} onchange="SampleRack.setFilter('${areaCode}', 'includeShift', this.checked)" />
+            Hiện ký hiệu Ca (C1/C2) khi xem Form & xuất Excel
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        ${ui.view === 'rack'
+          ? renderRackGridView(areaCode, cfg, holders, ui)
+          : ui.view === 'matrix'
+            ? renderPaperMatrixView(areaCode, cfg, logs, ui)
+            : renderHistoryTableView(areaCode, traceMatches, holders, editable, adminOn)
+        }
+      </div>
+    `;
+  }
+
+  function filterLogsByUi(logs, ui) {
+    const q = (ui.traceQ || '').trim().toUpperCase();
+    return logs.filter(l => {
+      if (ui.traceDate && l.sample_date !== ui.traceDate) return false;
+      if (ui.traceMonth && !l.sample_date.startsWith(ui.traceMonth)) return false;
+      if (ui.traceSlot && String(l.slot_no) !== String(ui.traceSlot).trim()) return false;
+      if (ui.traceShift && l.shift !== ui.traceShift) return false;
+      if (q) {
+        const hay = `${l.heat_grade} ${l.note} ${l.created_by} ô ${l.slot_no}`.toUpperCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderRackGridView(areaCode, cfg, holders, ui) {
+    const slotCount = Math.max(1, Number(cfg.slot_count) || 18);
+    const cols = Math.max(2, Math.min(8, Number(cfg.cols_per_row) || 6));
+    const today = todayIso();
+
+    let cardsHtml = '';
+    for (let s = 1; s <= slotCount; s++) {
+      const h = holders[s] || null;
+      const isHighlight = Number(ui.highlightSlot) === s;
+      const isToday = h && h.latestDate === today;
+      const ca1Done = h && !!h.ca1;
+      const ca2Done = h && !!h.ca2;
+      const sampleMeta = (h && (h.ca2 || h.ca1)) ? (h.ca2 || h.ca1) : null;
+
+      cardsHtml += `
+        <div id="rack-slot-${areaCode}-${s}"
+             class="rack-slot ${h ? 'occupied' : 'empty'} ${isToday ? 'is-today' : ''} ${isHighlight ? 'highlight-slot' : ''}"
+             onclick="SampleRack.openSlotModal('${areaCode}', ${s})">
+          <div class="slot-head">
+            <span class="slot-num">Ô ${s}</span>
+            <span class="slot-cycle">${h ? `Lượt ${h.cycleNo}` : 'Trống'}</span>
+          </div>
+          <div class="slot-date">${h ? fmtDayMonthVi(h.latestDate) : '—'}</div>
+          <div class="slot-date-full">${h ? fmtDateVi(h.latestDate) : 'Chưa có mẫu'}</div>
+          <div class="slot-shifts">
+            <span class="shift-pill ${ca1Done ? 'done' : 'missing'}">${ca1Done ? '✓ Ca 1' : '○ Ca 1'}</span>
+            <span class="shift-pill ${ca2Done ? 'done' : 'missing'}">${ca2Done ? '✓ Ca 2' : '○ Ca 2'}</span>
+          </div>
+          <div class="slot-meta">
+            ${sampleMeta && sampleMeta.heat_grade ? `<span class="slot-grade">${esc(sampleMeta.heat_grade)}</span>` : ''}
+            ${h ? `<span class="slot-hist">${h.historyCount} bản ghi</span>` : ''}
+          </div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="card-title" style="margin-bottom:10px;">
+        <span>🧱 Sơ Đồ Trực Quan (${slotCount} Ô — Bấm vào từng ô để nhập mẫu Ca 1 / Ca 2 hoặc xem lịch sử ô)</span>
+        <span style="font-size:12px; color:var(--muted);">Viền xanh lá = Mẫu hôm nay • Viền cam = Đang truy xuất</span>
+      </div>
+      <div class="rack-grid" style="grid-template-columns: repeat(${cols}, minmax(135px, 1fr));">
+        ${cardsHtml}
+      </div>
+    `;
+  }
+
+  function renderPaperMatrixView(areaCode, cfg, logs, ui) {
+    const slotCount = Math.max(1, Number(cfg.slot_count) || (areaCode === 'DISA' ? 18 : 24));
+    const includeShift = ui.includeShift !== false;
+
+    if (areaCode === 'DISA') {
+      const colsPerRow = Math.max(1, Number(cfg.cols_per_row) || 6);
+      const mVal = ui.matrixMonth || '';
+      let filtered = logs;
+      let monthText = 'THÁNG ...../20...';
+      if (/^\d{4}-\d{2}$/.test(mVal)) {
+        const [yy, mm] = mVal.split('-');
+        monthText = `THÁNG ${mm}/${yy}`;
+        filtered = logs.filter(l => l.sample_date.startsWith(mVal));
+      }
+      const slotEntries = {};
+      filtered.forEach(l => {
+        if (!slotEntries[l.slot_no]) slotEntries[l.slot_no] = [];
+        slotEntries[l.slot_no].push(l);
+      });
+
+      let rowsHtml = '';
+      for (let startSlot = 1; startSlot <= slotCount; startSlot += colsPerRow) {
+        let ths = '<th style="width:110px; background:#f1f5f9;">SỐ Ô</th>';
+        let tds = '<th style="background:#f8fafc;">MẪU NGÀY</th>';
+        for (let off = 0; off < colsPerRow; off++) {
+          const sNum = startSlot + off;
+          ths += `<th style="text-align:center; background:#f1f5f9;">${sNum <= slotCount ? sNum : ''}</th>`;
+          let cellHtml = '';
+          if (sNum <= slotCount && slotEntries[sNum] && slotEntries[sNum].length) {
+            const byDate = {};
+            slotEntries[sNum].forEach(it => {
+              if (!byDate[it.sample_date]) byDate[it.sample_date] = new Set();
+              byDate[it.sample_date].add(it.shift);
+            });
+            const dates = Object.keys(byDate).sort();
+            const pick = mVal ? dates.slice(-2) : dates.slice(-1);
+            cellHtml = pick.map(d => {
+              if (!includeShift) return `<b>${fmtDayMonthVi(d)}</b>`;
+              const shs = [...byDate[d]].sort().map(s => (s === 'CA1' ? 'C1' : 'C2')).join('+');
+              return `<b>${fmtDayMonthVi(d)}</b> <span style="font-size:11px; color:#475569;">(${shs})</span>`;
+            }).join('<br/>');
+          }
+          tds += `<td style="text-align:center; vertical-align:middle; height:52px; cursor:${sNum <= slotCount ? 'pointer' : 'default'};"
+                      ${sNum <= slotCount ? `onclick="SampleRack.openSlotModal('DISA', ${sNum})"` : ''}>
+                    ${cellHtml || '<span style="color:#cbd5e1;">—</span>'}
+                  </td>`;
+        }
+        rowsHtml += `<tr>${ths}</tr><tr>${tds}</tr>`;
+      }
+
+      return `
+        <div class="card-title">
+          <span>📄 Biểu Mẫu Giấy DISA (Khổ A5 Ngang)</span>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <label style="font-size:12px; color:var(--muted);">Tháng hiển thị/in:</label>
+            <input type="month" style="width:165px;" value="${esc(mVal)}" onchange="SampleRack.setFilter('DISA', 'matrixMonth', this.value)" />
+            <button class="btn btn-outline btn-sm" onclick="SampleRack.setFilter('DISA', 'matrixMonth', '')">Tất cả (Mẫu hiện tại)</button>
+          </div>
+        </div>
+        <div class="paper-preview-a5">
+          <div style="text-align:center; font-size:17px; font-weight:800; margin-bottom:2px;">${esc(cfg.form_title)}</div>
+          <div style="text-align:center; font-size:14px; font-weight:700; margin-bottom:10px;">${esc(monthText)}</div>
+          <div class="table-wrap">
+            <table class="matrix-table"><tbody>${rowsHtml}</tbody></table>
+          </div>
+        </div>
+      `;
+    }
+
+    // DUC1 A4 Matrix
+    const numCycles = Math.max(1, Math.min(24, Number(cfg.cycles_per_page) || 8));
+    const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
+    const startC = ui.cycleStart && Number(ui.cycleStart) >= 1
+      ? Number(ui.cycleStart)
+      : Math.max(1, maxCycle - numCycles + 1);
+    const cycles = Array.from({ length: numCycles }, (_, i) => startC + i);
+
+    const cellMap = {};
+    logs.forEach(l => {
+      const k = `${l.slot_no}__${Number(l.cycle_no) || 1}`;
+      if (!cellMap[k]) cellMap[k] = [];
+      cellMap[k].push(l);
+    });
+
+    let rowsHtml = '';
+    for (let slot = 1; slot <= slotCount; slot++) {
+      let colsHtml = `<td style="font-weight:800; text-align:center; background:#f8fafc; width:56px;">${slot}</td>`;
+      cycles.forEach(cyc => {
+        const entries = cellMap[`${slot}__${cyc}`] || [];
+        let txt = '';
+        if (entries.length) {
+          const byDate = {};
+          entries.forEach(e => {
+            if (!byDate[e.sample_date]) byDate[e.sample_date] = new Set();
+            byDate[e.sample_date].add(e.shift);
+          });
+          txt = Object.keys(byDate).sort().map(d => {
+            if (!includeShift) return fmtShortVi(d);
+            const shs = [...byDate[d]].sort().map(s => (s === 'CA1' ? 'C1' : 'C2')).join(',');
+            return `${fmtShortVi(d)} <span style="font-size:10.5px; color:#475569;">(${shs})</span>`;
+          }).join('<br/>');
+        }
+        colsHtml += `<td style="text-align:center; cursor:pointer;" onclick="SampleRack.openSlotModal('DUC1', ${slot}, ${cyc})">${txt}</td>`;
+      });
+      rowsHtml += `<tr>${colsHtml}</tr>`;
+    }
+
+    return `
+      <div class="card-title">
+        <span>📄 Biểu Mẫu Giấy Đúc 1 (Khổ A4 Dọc — Lượt ${startC} đến Lượt ${startC + numCycles - 1})</span>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="btn btn-outline btn-sm" ${startC <= 1 ? 'disabled' : ''} onclick="SampleRack.shiftMatrixCycle('DUC1', -${numCycles})">◀ Lượt cũ hơn</button>
+          <button class="btn btn-outline btn-sm" onclick="SampleRack.shiftMatrixCycle('DUC1', 0)">Lượt mới nhất</button>
+          <button class="btn btn-outline btn-sm" onclick="SampleRack.shiftMatrixCycle('DUC1', ${numCycles})">Lượt sau ▶</button>
+        </div>
+      </div>
+      <div class="paper-preview-a4">
+        <div class="table-wrap">
+          <table class="matrix-table">
+            <thead>
+              <tr><th colspan="${1 + numCycles}" style="text-align:center; font-size:15px; background:#fff; border:2px solid #0f172a;">${esc(cfg.form_title)}</th></tr>
+              <tr>
+                <th style="text-align:center; width:56px;">Ô</th>
+                ${cycles.map(c => `<th style="text-align:center; font-size:11.5px; color:var(--muted);">Lượt ${c}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderHistoryTableView(areaCode, matches, holders, editable, adminOn) {
+    if (!matches.length) {
+      return `<p style="text-align:center; color:var(--muted); padding:24px;">Không có bản ghi lưu mẫu nào khớp điều kiện lọc.</p>`;
+    }
+    return `
+      <div class="card-title">
+        <span>📜 Nhật Ký Lưu Mẫu & Truy Xuất Chi Tiết (${matches.length} bản ghi)</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Ngày Mẫu</th>
+              <th>Số Ô</th>
+              <th>Ca</th>
+              <th>Lượt</th>
+              <th>Mác Thép / Số Mẻ</th>
+              <th>Người Nhập</th>
+              <th>Ghi Chú</th>
+              <th>Trạng Thái Trên Giá</th>
+              <th style="text-align:right;">Thao Tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${matches.map(l => {
+              const onRack = isLogCurrentlyOnRack(l, holders);
+              const curH = holders[l.slot_no];
+              return `
+                <tr>
+                  <td><b>${fmtDateVi(l.sample_date)}</b></td>
+                  <td><span class="badge badge-std" style="cursor:pointer;" onclick="SampleRack.focusSlot('${areaCode}', ${l.slot_no})">Ô ${l.slot_no}</span></td>
+                  <td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>
+                  <td>Lượt ${l.cycle_no}</td>
+                  <td>${esc(l.heat_grade || '—')}</td>
+                  <td>${esc(l.created_by || '—')}</td>
+                  <td style="font-size:12px; color:var(--muted);">${esc(l.note || '—')}</td>
+                  <td>
+                    ${onRack
+                      ? `<span style="color:#15803d; font-weight:700; font-size:12px;">✅ Đang lưu trên giá</span>`
+                      : `<span style="color:#b45309; font-size:12px;">Đã thay (${fmtDayMonthVi(curH ? curH.latestDate : '')})</span>`
+                    }
+                  </td>
+                  <td style="text-align:right; white-space:nowrap;">
+                    ${editable ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.openEditLogModal('${esc(l.id)}')">✏️ Sửa</button>` : ''}
+                    ${adminOn ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}')">🗑️ Xóa</button>` : ''}
+                  </td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function renderAllAreas() {
+    renderArea('DISA');
+    renderArea('DUC1');
+  }
+
+  // ==================== TƯƠNG TÁC FILTER & VIEW ====================
+  function setView(areaCode, viewName) {
+    STATE.ui[areaCode].view = viewName;
+    renderArea(areaCode);
+  }
+
+  function setFilter(areaCode, key, val) {
+    STATE.ui[areaCode][key] = val;
+    if (key === 'traceDate' && val) {
+      const hit = getAreaLogs(areaCode).find(l => l.sample_date === val);
+      STATE.ui[areaCode].highlightSlot = hit ? hit.slot_no : null;
+    } else if (key === 'traceDate' && !val) {
+      STATE.ui[areaCode].highlightSlot = null;
+    }
+    renderArea(areaCode);
+  }
+
+  function resetFilters(areaCode) {
+    STATE.ui[areaCode].traceDate = '';
+    STATE.ui[areaCode].traceMonth = '';
+    STATE.ui[areaCode].traceSlot = '';
+    STATE.ui[areaCode].traceShift = '';
+    STATE.ui[areaCode].traceQ = '';
+    STATE.ui[areaCode].highlightSlot = null;
+    renderArea(areaCode);
+  }
+
+  function focusSlot(areaCode, slotNo) {
+    STATE.ui[areaCode].view = 'rack';
+    STATE.ui[areaCode].highlightSlot = Number(slotNo);
+    renderArea(areaCode);
+    setTimeout(() => {
+      const el = document.getElementById(`rack-slot-${areaCode}-${slotNo}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  }
+
+  function shiftMatrixCycle(areaCode, delta) {
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const numCycles = Math.max(1, Number(cfg.cycles_per_page) || 8);
+    const logs = getAreaLogs(areaCode);
+    const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
+    if (delta === 0) {
+      STATE.ui[areaCode].cycleStart = null;
+    } else {
+      const curStart = STATE.ui[areaCode].cycleStart || Math.max(1, maxCycle - numCycles + 1);
+      STATE.ui[areaCode].cycleStart = Math.max(1, curStart + delta);
+    }
+    renderArea(areaCode);
+  }
+
+  // ==================== MODAL NHẬP / CHI TIẾT Ô MẪU ====================
+  function openQuickEntry(areaCode) {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const sug = getSuggestedNextEntry(areaCode, todayIso());
+    openEntryModal({
+      areaCode,
+      slotNo: sug.slotNo,
+      sampleDate: todayIso(),
+      shiftMode: sug.shiftMode,
+      cycleNo: sug.cycleNo
+    });
+  }
+
+  function openSlotModal(areaCode, slotNo, preferredCycle = null) {
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const logs = getAreaLogs(areaCode).filter(l => l.slot_no === Number(slotNo));
+    const today = todayIso();
+    const todayLogs = logs.filter(l => l.sample_date === today);
+    let defaultShift = 'BOTH';
+    if (todayLogs.some(l => l.shift === 'CA1') && !todayLogs.some(l => l.shift === 'CA2')) {
+      defaultShift = 'CA2';
+    } else if (!todayLogs.some(l => l.shift === 'CA1') && todayLogs.some(l => l.shift === 'CA2')) {
+      defaultShift = 'CA1';
+    }
+
+    document.getElementById('slot-detail-title').textContent = `${cfg.area_name} — Chi Tiết Ô Số ${slotNo}`;
+    const editable = canEditSamples();
+    const adminOn = isAdminActive();
+
+    const bodyEl = document.getElementById('slot-detail-body');
+    bodyEl.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
+        <div style="font-size:13px; color:var(--muted);">
+          Tổng số bản ghi từng lưu tại <b>Ô ${slotNo}</b>: <b>${logs.length}</b>
+        </div>
+        ${editable
+          ? `<button class="btn btn-accent btn-sm" onclick="SampleRack.closeSlotModal(); SampleRack.openEntryModal({ areaCode: '${areaCode}', slotNo: ${slotNo}, sampleDate: '${today}', shiftMode: '${defaultShift}', cycleNo: ${preferredCycle || suggestCycleForSlot(areaCode, Number(slotNo), today)} })">
+               ➕ Nhập Mẫu Cho Ô ${slotNo}
+             </button>`
+          : `<button class="btn btn-primary btn-sm" onclick="SampleRack.closeSlotModal(); SampleRack.openKcsLoginModal()">🔑 Mở Khóa PIN KCS Để Nhập Mẫu</button>`
+        }
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Ngày Mẫu</th>
+              <th>Ca</th>
+              <th>Lượt</th>
+              <th>Mác Thép / Mẻ</th>
+              <th>Người Nhập</th>
+              <th>Ghi Chú</th>
+              <th style="text-align:right;">Thao Tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${logs.length ? logs.map(l => `
+              <tr>
+                <td><b>${fmtDateVi(l.sample_date)}</b></td>
+                <td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>
+                <td>Lượt ${l.cycle_no}</td>
+                <td>${esc(l.heat_grade || '—')}</td>
+                <td>${esc(l.created_by || '—')}</td>
+                <td style="font-size:12px;">${esc(l.note || '—')}</td>
+                <td style="text-align:right; white-space:nowrap;">
+                  ${editable ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.closeSlotModal(); SampleRack.openEditLogModal('${esc(l.id)}')">✏️</button>` : ''}
+                  ${adminOn ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}', true)">🗑️</button>` : ''}
+                </td>
+              </tr>
+            `).join('') : `<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:18px;">Ô số ${slotNo} hiện chưa có mẫu nào.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    `;
+    document.getElementById('slot-detail-modal').classList.add('open');
+  }
+
+  function closeSlotModal() {
+    document.getElementById('slot-detail-modal').classList.remove('open');
+  }
+
+  function openEntryModal(opts = {}) {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const areaCode = opts.areaCode || 'DISA';
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const slotCount = Math.max(1, Number(cfg.slot_count) || 18);
+
+    document.getElementById('se-edit-id').value = opts.editId || '';
+    document.getElementById('se-area-code').value = areaCode;
+    document.getElementById('se-modal-title').textContent = opts.editId
+      ? `✏️ Sửa Bản Ghi Lưu Mẫu — ${cfg.area_name}`
+      : `➕ Nhập Mẫu Kiểm Soát — ${cfg.area_name}`;
+
+    const slotSel = document.getElementById('se-slot');
+    slotSel.innerHTML = Array.from({ length: slotCount }, (_, i) => i + 1)
+      .map(n => `<option value="${n}">Ô số ${n}</option>`).join('');
+    slotSel.value = String(Math.min(slotCount, Math.max(1, Number(opts.slotNo) || 1)));
+
+    document.getElementById('se-date').value = opts.sampleDate || todayIso();
+    document.getElementById('se-cycle').value = String(opts.cycleNo || suggestCycleForSlot(areaCode, Number(slotSel.value), document.getElementById('se-date').value));
+    document.getElementById('se-heat').value = opts.heatGrade || '';
+    document.getElementById('se-note').value = opts.note || '';
+    document.getElementById('se-operator').value = opts.createdBy !== undefined
+      ? opts.createdBy
+      : (localStorage.getItem(OPERATOR_STORAGE_KEY) || '');
+
+    const shiftVal = opts.shiftMode || 'BOTH';
+    const bothLabel = document.getElementById('se-shift-both-wrap');
+    if (opts.editId) {
+      bothLabel.style.display = 'none';
+      setRadioShift(shiftVal === 'CA2' ? 'CA2' : 'CA1');
+    } else {
+      bothLabel.style.display = 'inline-flex';
+      setRadioShift(shiftVal);
+    }
+
+    updateEntryWarning();
+    document.getElementById('sample-entry-modal').classList.add('open');
+  }
+
+  function setRadioShift(val) {
+    document.querySelectorAll('input[name="se-shift-mode"]').forEach(r => {
+      r.checked = (r.value === val);
+    });
+  }
+
+  function getSelectedShiftMode() {
+    const checked = document.querySelector('input[name="se-shift-mode"]:checked');
+    return checked ? checked.value : 'BOTH';
+  }
+
+  function openEditLogModal(logId) {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const item = STATE.logs.find(l => l.id === logId && !l.deleted);
+    if (!item) return alert('Không tìm thấy bản ghi cần sửa');
+    openEntryModal({
+      editId: item.id,
+      areaCode: item.area_code,
+      slotNo: item.slot_no,
+      sampleDate: item.sample_date,
+      shiftMode: item.shift,
+      cycleNo: item.cycle_no,
+      heatGrade: item.heat_grade,
+      note: item.note,
+      createdBy: item.created_by
+    });
+  }
+
+  function closeEntryModal() {
+    document.getElementById('sample-entry-modal').classList.remove('open');
+  }
+
+  function onEntryFieldChanged(recomputeCycle = false) {
+    const areaCode = document.getElementById('se-area-code').value;
+    const slotNo = Number(document.getElementById('se-slot').value);
+    const sampleDate = document.getElementById('se-date').value;
+    const editId = document.getElementById('se-edit-id').value;
+    if (recomputeCycle && !editId && slotNo && sampleDate) {
+      document.getElementById('se-cycle').value = String(suggestCycleForSlot(areaCode, slotNo, sampleDate));
+    }
+    updateEntryWarning();
+  }
+
+  function updateEntryWarning() {
+    const box = document.getElementById('se-warning-box');
+    const areaCode = document.getElementById('se-area-code').value;
+    const slotNo = Number(document.getElementById('se-slot').value);
+    const sampleDate = document.getElementById('se-date').value;
+    const shiftMode = getSelectedShiftMode();
+    const editId = document.getElementById('se-edit-id').value;
+
+    const holders = getCurrentSlotHolders(areaCode);
+    const h = holders[slotNo];
+    const logs = getAreaLogs(areaCode);
+    const sameDayOtherSlots = logs.filter(l => l.sample_date === sampleDate && l.slot_no !== slotNo && l.id !== editId);
+    const msgs = [];
+
+    if (h && h.latestDate !== sampleDate) {
+      msgs.push(`⚠️ <b>Ô ${slotNo}</b> hiện đang giữ mẫu ngày <b>${fmtDateVi(h.latestDate)}</b> (Lượt ${h.cycleNo}). Khi lưu ngày <b>${fmtDateVi(sampleDate)}</b>, Ô ${slotNo} sẽ cập nhật sang mẫu mới và mẫu cũ vẫn giữ trong lịch sử.`);
+    } else if (h && h.latestDate === sampleDate) {
+      const has1 = !!h.ca1;
+      const has2 = !!h.ca2;
+      if ((shiftMode === 'CA2' && has1 && !has2) || (shiftMode === 'CA1' && !has1 && has2)) {
+        msgs.push(`✅ <b>Ô ${slotNo}</b> ngày ${fmtDateVi(sampleDate)} đã có ${has1 ? 'Ca 1' : 'Ca 2'}. Bạn đang bổ sung ca còn lại vào cùng Lượt ${h.cycleNo}.`);
+      } else if (!editId) {
+        msgs.push(`ℹ️ <b>Ô ${slotNo}</b> ngày ${fmtDateVi(sampleDate)} đã có dữ liệu (${has1 ? 'Ca 1 ' : ''}${has2 ? 'Ca 2' : ''}). Nếu lưu trùng ca sẽ cập nhật lại thông tin ca đó.`);
+      }
+    }
+
+    if (sameDayOtherSlots.length) {
+      const slotList = [...new Set(sameDayOtherSlots.map(x => `Ô ${x.slot_no} (${x.shift === 'CA1' ? 'C1' : 'C2'})`))].join(', ');
+      msgs.push(`📌 Lưu ý: Ngày <b>${fmtDateVi(sampleDate)}</b> đã có mẫu nhập tại: ${slotList}.`);
+    }
+
+    if (msgs.length) {
+      box.style.display = 'block';
+      box.innerHTML = msgs.join('<br/>');
+    } else {
+      box.style.display = 'none';
+      box.innerHTML = '';
+    }
+  }
+
+  async function saveEntryModal() {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const editId = document.getElementById('se-edit-id').value.trim();
+    const areaCode = document.getElementById('se-area-code').value;
+    const slotNo = Number(document.getElementById('se-slot').value);
+    const sampleDate = document.getElementById('se-date').value.trim();
+    const cycleNo = Math.max(1, Number(document.getElementById('se-cycle').value) || 1);
+    const heatGrade = document.getElementById('se-heat').value.trim();
+    const note = document.getElementById('se-note').value.trim();
+    const createdBy = document.getElementById('se-operator').value.trim();
+    const shiftMode = getSelectedShiftMode();
+
+    if (!sampleDate || !/^\d{4}-\d{2}-\d{2}$/.test(sampleDate)) {
+      return alert('Vui lòng chọn Ngày mẫu hợp lệ!');
+    }
+    if (!slotNo || slotNo < 1) {
+      return alert('Vui lòng chọn Số ô hợp lệ!');
+    }
+    if (createdBy) localStorage.setItem(OPERATOR_STORAGE_KEY, createdBy);
+
+    const shifts = editId
+      ? [shiftMode === 'CA2' ? 'CA2' : 'CA1']
+      : (shiftMode === 'BOTH' ? ['CA1', 'CA2'] : [shiftMode]);
+
+    const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const items = shifts.map(sh => ({
+      id: editId || `${areaCode}_${sampleDate.replace(/-/g, '')}_${slotNo}_${sh}`,
+      area_code: areaCode,
+      sample_date: sampleDate,
+      slot_no: slotNo,
+      shift: sh,
+      cycle_no: cycleNo,
+      heat_grade: heatGrade,
+      note,
+      created_by: createdBy,
+      created_at: nowStr,
+      updated_at: nowStr,
+      deleted: 0
+    }));
+
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      const headers = { 'Content-Type': 'application/json' };
+      if (isAdminActive() && typeof adminToken !== 'undefined' && adminToken) {
+        headers['X-Admin-Token'] = adminToken;
+      } else if (kcsToken) {
+        headers['X-Kcs-Token'] = kcsToken;
+      }
+      const res = await fetch('/api/sample-rack/logs', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ items })
+      });
+      const out = await res.json();
+      if (!res.ok) return alert(out.detail || 'Không thể lưu dữ liệu mẫu!');
+      await loadFromServerOrCloud(true);
+      closeEntryModal();
+      STATE.ui[areaCode].highlightSlot = slotNo;
+      renderArea(areaCode);
+      return;
+    }
+
+    // Static mode: Cập nhật bộ nhớ + localStorage + đẩy lên Google Apps Script
+    items.forEach(it => {
+      const existingIdx = STATE.logs.findIndex(
+        x => x.id === it.id || (x.area_code === it.area_code && x.sample_date === it.sample_date && x.slot_no === it.slot_no && x.shift === it.shift)
+      );
+      const record = { ...it, _pendingSync: true };
+      if (existingIdx >= 0) {
+        record.id = STATE.logs[existingIdx].id;
+        record.created_at = STATE.logs[existingIdx].created_at || nowStr;
+        STATE.logs[existingIdx] = record;
+      } else {
+        STATE.logs.unshift(record);
+      }
+    });
+    saveCacheToStorage();
+    closeEntryModal();
+    STATE.ui[areaCode].highlightSlot = slotNo;
+    renderArea(areaCode);
+
+    if (typeof pushToGoogleSheetCloud === 'function') {
+      const cloudRes = await pushToGoogleSheetCloud('sample_upsert_logs', {
+        items,
+        kcs_pin_hash: getLocalKcsPinHash()
+      });
+      if (cloudRes.synced) {
+        items.forEach(it => {
+          const idx = STATE.logs.findIndex(x => x.id === it.id);
+          if (idx >= 0) delete STATE.logs[idx]._pendingSync;
+        });
+        STATE.lastSync = new Date().toLocaleTimeString('vi-VN');
+        saveCacheToStorage();
+      } else {
+        const msg = cloudRes.response && cloudRes.response.message ? cloudRes.response.message : '';
+        if (msg.includes('Hành động không hợp lệ')) {
+          alert('Đã lưu mẫu trên máy này!\n\nLưu ý: Google Apps Script hiện tại chưa cập nhật phiên bản hỗ trợ Lưu mẫu. Vui lòng đăng nhập Admin -> Cấu hình Ghi 2 Chiều -> copy & triển khai lại file google_apps_script_sync.gs để đồng bộ cho nhiều máy.');
+        }
+      }
+    }
+  }
+
+  async function deleteLog(areaCode, logId, reopenSlotModal = false) {
+    if (!isAdminActive()) return alert('Chỉ Quản trị viên (Admin) mới được phép xóa bản ghi lịch sử!');
+    if (!confirm('Bạn có chắc chắn muốn xóa bản ghi lưu mẫu này không?')) return;
+
+    const target = STATE.logs.find(l => l.id === logId);
+    const slotNo = target ? target.slot_no : null;
+
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      const res = await fetch(`/api/sample-rack/logs/${encodeURIComponent(logId)}`, {
+        method: 'DELETE',
+        headers: { 'X-Admin-Token': typeof adminToken !== 'undefined' ? adminToken : '' }
+      });
+      const out = await res.json();
+      if (!res.ok) return alert(out.detail || 'Không thể xóa bản ghi');
+      await loadFromServerOrCloud(true);
+    } else {
+      STATE.logs = STATE.logs.filter(l => l.id !== logId);
+      saveCacheToStorage();
+      renderArea(areaCode);
+      if (typeof pushToGoogleSheetCloud === 'function') {
+        await pushToGoogleSheetCloud('sample_delete_log', { id: logId });
+      }
+    }
+
+    if (reopenSlotModal && slotNo) openSlotModal(areaCode, slotNo);
+  }
+
+  // ==================== CẤU HÌNH SỐ Ô ADMIN ====================
+  function openConfigModal(areaCode) {
+    if (!isAdminActive()) {
+      if (typeof openAdminModal === 'function') openAdminModal();
+      return;
+    }
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    document.getElementById('sc-area-code').value = areaCode;
+    document.getElementById('sc-title').value = cfg.form_title || '';
+    document.getElementById('sc-slot-count').value = cfg.slot_count || 18;
+    document.getElementById('sc-cols-per-row').value = cfg.cols_per_row || 6;
+    document.getElementById('sc-cycles-per-page').value = cfg.cycles_per_page || 8;
+    document.getElementById('sc-paper-size').value = cfg.paper_size || (areaCode === 'DISA' ? 'A5_LANDSCAPE' : 'A4_PORTRAIT');
+
+    document.getElementById('sc-cols-group').style.display = areaCode === 'DISA' ? 'block' : 'none';
+    document.getElementById('sc-cycles-group').style.display = areaCode === 'DUC1' ? 'block' : 'none';
+    document.getElementById('sample-config-modal').classList.add('open');
+  }
+
+  function closeConfigModal() {
+    document.getElementById('sample-config-modal').classList.remove('open');
+  }
+
+  async function saveConfigModal() {
+    if (!isAdminActive()) return;
+    const areaCode = document.getElementById('sc-area-code').value;
+    const slotCount = parseInt(document.getElementById('sc-slot-count').value, 10);
+    const colsPerRow = parseInt(document.getElementById('sc-cols-per-row').value, 10) || 6;
+    const cyclesPerPage = parseInt(document.getElementById('sc-cycles-per-page').value, 10) || 8;
+    const formTitle = document.getElementById('sc-title').value.trim();
+    const paperSize = document.getElementById('sc-paper-size').value;
+
+    if (!slotCount || slotCount < 1 || slotCount > 200) {
+      return alert('Tổng số ô phải từ 1 đến 200!');
+    }
+
+    const updated = {
+      ...STATE.configs[areaCode],
+      area_code: areaCode,
+      form_title: formTitle || DEFAULT_CONFIGS[areaCode].form_title,
+      slot_count: slotCount,
+      cols_per_row: Math.max(1, Math.min(24, colsPerRow)),
+      cycles_per_page: Math.max(1, Math.min(24, cyclesPerPage)),
+      paper_size: paperSize
+    };
+
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      const res = await fetch(`/api/sample-rack/config/${areaCode}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Admin-Token': typeof adminToken !== 'undefined' ? adminToken : ''
+        },
+        body: JSON.stringify(updated)
+      });
+      const out = await res.json();
+      if (!res.ok) return alert(out.detail || 'Không thể lưu cấu hình');
+      STATE.configs[areaCode] = out.config;
+      alert(out.message);
+    } else {
+      STATE.configs[areaCode] = updated;
+      saveCacheToStorage();
+      if (typeof pushToGoogleSheetCloud === 'function') {
+        const cloudRes = await pushToGoogleSheetCloud('sample_save_config', { config: updated });
+        if (cloudRes.synced) {
+          alert(`Đã cập nhật cấu hình ${areaCode} (${slotCount} ô) và đồng bộ lên Google Sheet!`);
+        } else {
+          alert(`Đã cập nhật cấu hình ${areaCode} (${slotCount} ô) trên máy này!`);
+        }
+      }
+    }
+
+    closeConfigModal();
+    renderArea(areaCode);
+  }
+
+  // ==================== XÁC THỰC PIN KCS / XƯỞNG ====================
+  function openKcsLoginModal() {
+    document.getElementById('kcs-pin-input').value = '';
+    document.getElementById('kcs-login-modal').classList.add('open');
+    setTimeout(() => document.getElementById('kcs-pin-input').focus(), 80);
+  }
+
+  function closeKcsLoginModal() {
+    document.getElementById('kcs-login-modal').classList.remove('open');
+  }
+
+  async function submitKcsLogin() {
+    const pin = document.getElementById('kcs-pin-input').value.trim();
+    if (!pin) return alert('Vui lòng nhập mã PIN KCS/Xưởng!');
+
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      const res = await fetch('/api/kcs/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin })
+      });
+      const out = await res.json();
+      if (!res.ok) return alert(out.detail || 'Mã PIN không chính xác!');
+      isKcsUnlocked = true;
+      kcsToken = out.token;
+    } else {
+      const pinHash = await sha256Hex(pin);
+      const adminHash = typeof getLocalAdminHash === 'function' ? getLocalAdminHash() : '';
+      let verified = (pinHash === getLocalKcsPinHash()) || (adminHash && pinHash === adminHash);
+
+      if (!verified && typeof pushToGoogleSheetCloud === 'function') {
+        const cloudCheck = await pushToGoogleSheetCloud('verify_kcs_pin', { kcs_pin_hash: pinHash });
+        if (cloudCheck.synced) {
+          verified = true;
+          localStorage.setItem(KCS_PIN_HASH_STORAGE_KEY, pinHash);
+        }
+      }
+      if (!verified) return alert('Mã PIN KCS/Xưởng không chính xác!');
+      isKcsUnlocked = true;
+      kcsToken = 'STATIC_KCS_' + pinHash.slice(0, 12);
+    }
+
+    sessionStorage.setItem(KCS_SESSION_KEY, JSON.stringify({ unlocked: true, token: kcsToken }));
+    closeKcsLoginModal();
+    renderAllAreas();
+  }
+
+  function logoutKcs() {
+    isKcsUnlocked = false;
+    kcsToken = '';
+    sessionStorage.removeItem(KCS_SESSION_KEY);
+    renderAllAreas();
+  }
+
+  function openChangeKcsPinModal() {
+    if (!isAdminActive()) {
+      if (typeof openAdminModal === 'function') openAdminModal();
+      return;
+    }
+    document.getElementById('kcs-new-pin').value = '';
+    document.getElementById('kcs-confirm-pin').value = '';
+    document.getElementById('kcs-change-pin-modal').classList.add('open');
+    setTimeout(() => document.getElementById('kcs-new-pin').focus(), 80);
+  }
+
+  function closeChangeKcsPinModal() {
+    document.getElementById('kcs-change-pin-modal').classList.remove('open');
+  }
+
+  async function submitChangeKcsPin() {
+    if (!isAdminActive()) return;
+    const p1 = document.getElementById('kcs-new-pin').value.trim();
+    const p2 = document.getElementById('kcs-confirm-pin').value.trim();
+    if (p1.length < 4) return alert('Mã PIN mới phải có ít nhất 4 ký tự!');
+    if (p1 !== p2) return alert('Mã PIN xác nhận không khớp!');
+
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      const res = await fetch('/api/admin/change-kcs-pin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Admin-Token': typeof adminToken !== 'undefined' ? adminToken : ''
+        },
+        body: JSON.stringify({ new_pin: p1 })
+      });
+      const out = await res.json();
+      if (!res.ok) return alert(out.detail || 'Không thể đổi mã PIN KCS');
+      if (out.kcs_pin_hash) localStorage.setItem(KCS_PIN_HASH_STORAGE_KEY, out.kcs_pin_hash);
+      alert(out.message);
+    } else {
+      const newHash = await sha256Hex(p1);
+      if (typeof pushToGoogleSheetCloud === 'function') {
+        const cloudRes = await pushToGoogleSheetCloud('change_kcs_pin', { new_kcs_hash: newHash });
+        localStorage.setItem(KCS_PIN_HASH_STORAGE_KEY, newHash);
+        alert(cloudRes.synced ? 'Đã đổi mã PIN KCS/Xưởng và đồng bộ lên Google Sheet!' : 'Đã lưu mã PIN KCS/Xưởng mới trên máy này!');
+      } else {
+        localStorage.setItem(KCS_PIN_HASH_STORAGE_KEY, newHash);
+        alert('Đã lưu mã PIN KCS/Xưởng mới!');
+      }
+    }
+    closeChangeKcsPinModal();
+  }
+
+  // ==================== XUẤT EXCEL & IN ====================
+  function getExportOptions(areaCode) {
+    const ui = STATE.ui[areaCode];
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const logs = getAreaLogs(areaCode);
+    const numCycles = Math.max(1, Number(cfg.cycles_per_page) || 8);
+    const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
+    const cycleStart = ui.cycleStart || Math.max(1, maxCycle - numCycles + 1);
+    return {
+      month: areaCode === 'DISA' ? (ui.matrixMonth || '') : '',
+      includeShift: ui.includeShift !== false,
+      cycleStart,
+      cycleCount: numCycles
+    };
+  }
+
+  function getExportData(areaCode) {
+    return {
+      config: STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode],
+      logs: getAreaLogs(areaCode)
+    };
+  }
+
+  function exportExcel(areaCode) {
+    if (!global.SampleExcel) return alert('Module xuất Excel chưa sẵn sàng.');
+    global.SampleExcel.exportSampleRackExcel(areaCode, getExportOptions(areaCode));
+  }
+
+  function printSheet(areaCode) {
+    if (!global.SampleExcel) return alert('Module in biểu mẫu chưa sẵn sàng.');
+    global.SampleExcel.printSampleRackSheet(areaCode, getExportOptions(areaCode));
+  }
+
+  // ==================== KHỞI TẠO & HOOK ====================
+  async function init() {
+    restoreKcsSession();
+    loadCacheFromStorage();
+    renderAllAreas();
+    if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      await loadFromServerOrCloud(true);
+    }
+  }
+
+  function onTabOpen(areaCode) {
+    renderArea(areaCode);
+  }
+
+  function onAdminStateChanged() {
+    renderAllAreas();
+  }
+
+  global.SampleRack = {
+    init,
+    onTabOpen,
+    onAdminStateChanged,
+    applyCloudData,
+    syncNow: syncAreaCloudNow,
+    setView,
+    setFilter,
+    resetFilters,
+    focusSlot,
+    shiftMatrixCycle,
+    openQuickEntry,
+    openSlotModal,
+    closeSlotModal,
+    openEntryModal,
+    openEditLogModal,
+    closeEntryModal,
+    onEntryFieldChanged,
+    saveEntryModal,
+    deleteLog,
+    openConfigModal,
+    closeConfigModal,
+    saveConfigModal,
+    openKcsLoginModal,
+    closeKcsLoginModal,
+    submitKcsLogin,
+    logoutKcs,
+    openChangeKcsPinModal,
+    closeChangeKcsPinModal,
+    submitChangeKcsPin,
+    getExportData,
+    exportExcel,
+    printSheet
+  };
+})(window);

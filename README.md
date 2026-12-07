@@ -27,3 +27,7 @@ Phần mềm tra cứu, quy đổi tương đương, đối sánh quang phổ l�
 - **⚖️ Phân hệ 3 — So sánh Trực quan & Xuất Báo cáo Excel / In Phiếu**: Đặt cạnh nhau tối đa 6 mác vật liệu để đối chiếu từng nguyên tố hóa học, cơ tính, nhiệt luyện, ghi chú đúc và xuất file Excel.
 - **🏭 Phân hệ 4 — Quản lý Mác Nội bộ VICO (26 phân nhóm NCCN)**: Tìm kiếm, lọc theo phân nhóm NCCN, xem thống kê sản phẩm sử dụng (`SP`) & ví dụ chi tiết đúc điển hình (`VD`), nhân bản nhanh mác quốc tế thành mác nội bộ.
 - **🛡️ Phân hệ 5 — Phân quyền Admin (RBAC) & Bảo vệ Dữ liệu**: Mặc định khóa ở **Chế độ Chỉ đọc (Read-only)** cho người dùng thông thường; chỉ mở khóa Thêm/Sửa/Xóa khi đăng nhập mật khẩu Quản trị viên (`SHA-256`, mặc định: `vico@2026`).
+- **📦 Phân hệ 6 — Lưu mẫu Kiểm soát DISA (A5) & Đúc 1 (A4)**:
+  - Quản lý online 2 khu vực lưu mẫu (**DISA**: mặc định 18 ô, xuất Excel/in khổ **A5 ngang**; **Đúc 1**: mặc định 24 ô, xuất Excel/in khổ **A4 dọc**).
+  - Hỗ trợ ghi nhận theo **Ngày mẫu + Số ô + Ca 1 / Ca 2 (hoặc cả 2 ca)**, lượt xoay vòng tự động, truy xuất nhanh vị trí ô theo ngày, đồng bộ 2 chiều với Google Sheet (`VICO_MauLuu_Config`, `VICO_MauLuu_Log`) và SQLite (`sample_rack.db`).
+  - Phân quyền riêng cho **KCS/Xưởng (PIN riêng mặc định: `123456`)** để nhập/bổ sung mẫu hàng ngày, trong khi **Admin P.NCCN** cấu hình số ô động, đổi mã PIN và xóa lịch sử.
