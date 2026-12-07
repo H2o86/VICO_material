@@ -355,6 +355,24 @@
     }
   }
 
+  let quickSyncedOnce = false;
+  async function quickSyncFromGas() {
+    if (quickSyncedOnce) return;
+    quickSyncedOnce = true;
+    const gasUrl = typeof getGasWebAppUrl === 'function' ? getGasWebAppUrl() : '';
+    if (!gasUrl) return;
+    try {
+      const res = await fetch(gasUrl);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.status === 'ok' && data.sample_rack) {
+        applyCloudData(data.sample_rack);
+      }
+    } catch (e) {
+      console.warn('Quick GAS sync failed:', e);
+    }
+  }
+
   async function syncAreaCloudNow(areaCode) {
     if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
       await loadFromServerOrCloud(false);
@@ -387,10 +405,12 @@
       ? `<span class="badge" style="background:#15803d; color:#fff;">🛡️ Admin Toàn Quyền</span>`
       : isKcsUnlocked
         ? `<span class="badge" style="background:#0284c7; color:#fff;">🔓 Đã mở khóa KCS / Xưởng</span>`
-        : `<span class="badge" style="background:#e2e8f0; color:#334155;">🔒 Chế độ Chỉ Xem</span>`;
+        : `<span class="badge" style="background:#e2e8f0; color:#334155;">👁️ Ai cũng xem được (Khóa nhập)</span>`;
 
     // Traceability filter
     const traceMatches = filterLogsByUi(logs, ui);
+    const activeAdvFilters = [ui.traceMonth, ui.traceSlot, ui.traceShift, ui.traceQ].filter(Boolean).length;
+    const advOpenDefault = (typeof window !== 'undefined' && window.innerWidth > 768) || activeAdvFilters > 0;
     let traceHighlightHtml = '';
     if (ui.traceDate) {
       const dayHits = logs.filter(l => l.sample_date === ui.traceDate);
@@ -431,98 +451,112 @@
     root.innerHTML = `
       <div class="card">
         <div class="card-title">
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-            <span>${areaCode === 'DISA' ? '📦' : '📋'} ${esc(cfg.form_title)} — ${esc(cfg.area_name)}</span>
-            <span class="badge badge-std">${slotCount} Ô (${paperLabel})</span>
-            ${roleBadge}
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            ${!editable
-              ? `<button class="btn btn-primary btn-sm" onclick="SampleRack.openKcsLoginModal()">🔑 Mở Khóa Nhập Mẫu (PIN KCS)</button>`
-              : `<button class="btn btn-accent btn-sm" onclick="SampleRack.openQuickEntry('${areaCode}')">➕ Nhập Mẫu Mới (Ô ${suggestion.slotNo})</button>`
-            }
-            ${isKcsUnlocked && !adminOn
-              ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.logoutKcs()">🔒 Khóa PIN KCS</button>`
-              : ''
-            }
-            <button class="btn btn-outline btn-sm" onclick="SampleRack.syncNow('${areaCode}')" style="border-color:#16a34a; color:#15803d; background:#f0fdf4;">🔄 Đồng bộ Online</button>
-            <button class="btn btn-success btn-sm" onclick="SampleRack.exportExcel('${areaCode}')">📥 Xuất Excel (${areaCode === 'DISA' ? 'A5 Ngang' : 'A4 Dọc'})</button>
-            <button class="btn btn-primary btn-sm" onclick="SampleRack.printSheet('${areaCode}')">🖨️ In Form (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
-            ${adminOn
-              ? `<button class="btn btn-outline btn-sm" style="border-color:#d97706; color:#b45309;" onclick="SampleRack.openConfigModal('${areaCode}')">⚙️ Cấu hình số ô (${slotCount})</button>
-                 <button class="btn btn-outline btn-sm" onclick="SampleRack.openChangeKcsPinModal()">🔐 Đổi PIN KCS</button>`
-              : ''
-            }
-          </div>
-        </div>
-
-        <!-- 4 Thẻ thống kê nhanh -->
-        <div class="kpi-strip">
-          <div class="kpi-card">
-            <div class="kpi-lbl">Tổng Số Ô Cấu Hình</div>
-            <div class="kpi-val">${slotCount} Ô</div>
-            <div class="kpi-sub">${paperLabel} • ${adminOn ? 'Admin có thể đổi' : 'Quản lý bởi Admin'}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-lbl">Ô Đang Lưu Mẫu</div>
-            <div class="kpi-val">${occupiedCount} / ${slotCount}</div>
-            <div class="kpi-sub">Tổng cộng ${logs.length} lượt mẫu (Ca 1 + Ca 2)</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-lbl">Mẫu Nhập Gần Nhất</div>
-            <div class="kpi-val">${latest ? `Ô ${latest.slot_no} (${fmtDayMonthVi(latest.sample_date)})` : 'Chưa có'}</div>
-            <div class="kpi-sub">${latest ? `${latest.shift === 'CA1' ? 'Ca 1' : 'Ca 2'} • Lượt ${latest.cycle_no}${latest.heat_grade ? ' • ' + esc(latest.heat_grade) : ''}` : 'Bấm ô bất kỳ để bắt đầu'}</div>
-          </div>
-          <div class="kpi-card kpi-suggest" onclick="${editable ? `SampleRack.openQuickEntry('${areaCode}')` : `SampleRack.openKcsLoginModal()`}">
-            <div class="kpi-lbl">Gợi Ý Nhập Tiếp Theo</div>
-            <div class="kpi-val">Ô ${suggestion.slotNo} (${suggestion.shiftMode === 'BOTH' ? 'Ca 1 + Ca 2' : (suggestion.shiftMode === 'CA1' ? 'Ca 1' : 'Ca 2')})</div>
-            <div class="kpi-sub">${esc(suggestion.reason)}</div>
+          <div class="sample-header-actions">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span>${areaCode === 'DISA' ? '📦' : '📋'} ${esc(cfg.form_title)} — ${esc(cfg.area_name)}</span>
+              <span class="badge badge-std">${slotCount} Ô (${paperLabel})</span>
+              ${roleBadge}
+            </div>
+            <div class="sample-actions-row">
+              ${!editable
+                ? `<button class="btn btn-primary btn-sm" onclick="SampleRack.openKcsLoginModal()">🔑 Mở Khóa Nhập Mẫu (PIN KCS)</button>`
+                : `<button class="btn btn-accent btn-sm" onclick="SampleRack.openQuickEntry('${areaCode}')">➕ Nhập Mẫu Mới (Ô ${suggestion.slotNo})</button>`
+              }
+              ${isKcsUnlocked && !adminOn
+                ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.logoutKcs()">🔒 Khóa PIN</button>`
+                : ''
+              }
+              <button class="btn btn-outline btn-sm" onclick="SampleRack.syncNow('${areaCode}')" style="border-color:#16a34a; color:#15803d; background:#f0fdf4;">🔄 Làm mới</button>
+              <button class="btn btn-outline btn-sm" onclick="SampleRack.openQrModal('${areaCode}')" style="border-color:#2563eb; color:#1d4ed8; background:#eff6ff;">📱 Mã QR Dán Xưởng</button>
+              <button class="btn btn-success btn-sm" onclick="SampleRack.exportExcel('${areaCode}')">📥 Xuất Excel (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
+              <button class="btn btn-primary btn-sm" onclick="SampleRack.printSheet('${areaCode}')">🖨️ In Form</button>
+              ${adminOn
+                ? `<button class="btn btn-outline btn-sm" style="border-color:#d97706; color:#b45309;" onclick="SampleRack.openConfigModal('${areaCode}')">⚙️ Số ô (${slotCount})</button>
+                   <button class="btn btn-outline btn-sm" onclick="SampleRack.openChangeKcsPinModal()">🔐 Đổi PIN KCS</button>`
+                : ''
+              }
+            </div>
           </div>
         </div>
 
-        <!-- Thanh Truy xuất nhanh -->
-        <div class="trace-toolbar">
+        <!-- Thanh Tra cứu nhanh theo Ngày (luôn nổi bật trên đầu cho điện thoại) -->
+        <div class="sample-quick-trace">
           <div class="form-group">
-            <label>🔎 Truy xuất theo Ngày mẫu</label>
+            <label>🔎 Tra nhanh vị trí ô theo Ngày mẫu</label>
             <input type="date" value="${esc(ui.traceDate)}" onchange="SampleRack.setFilter('${areaCode}', 'traceDate', this.value)" />
           </div>
-          <div class="form-group">
-            <label>Lọc theo Tháng</label>
-            <input type="month" value="${esc(ui.traceMonth)}" onchange="SampleRack.setFilter('${areaCode}', 'traceMonth', this.value)" />
-          </div>
-          <div class="form-group">
-            <label>Số Ô (1 → ${slotCount})</label>
-            <input type="number" min="1" max="200" placeholder="Tất cả ô" value="${esc(ui.traceSlot)}" oninput="SampleRack.setFilter('${areaCode}', 'traceSlot', this.value)" />
-          </div>
-          <div class="form-group">
-            <label>Ca làm việc</label>
-            <select onchange="SampleRack.setFilter('${areaCode}', 'traceShift', this.value)">
-              <option value="" ${ui.traceShift === '' ? 'selected' : ''}>Tất cả (Ca 1 + Ca 2)</option>
-              <option value="CA1" ${ui.traceShift === 'CA1' ? 'selected' : ''}>Chỉ Ca 1</option>
-              <option value="CA2" ${ui.traceShift === 'CA2' ? 'selected' : ''}>Chỉ Ca 2</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label>Tìm Mác thép / Mẻ / Ghi chú / Người nhập</label>
-            <input type="text" placeholder="VD: WCB, FCD450, mẻ 12..." value="${esc(ui.traceQ)}" oninput="SampleRack.setFilter('${areaCode}', 'traceQ', this.value)" />
-          </div>
-          <div style="display:flex; gap:6px; align-items:end;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn btn-primary btn-sm" onclick="SampleRack.setFilter('${areaCode}', 'traceDate', '${todayIso()}')">📅 Hôm nay</button>
             <button class="btn btn-outline btn-sm" onclick="SampleRack.resetFilters('${areaCode}')">↺ Xóa lọc</button>
           </div>
         </div>
 
         ${traceHighlightHtml}
 
+        <!-- 4 Thẻ thống kê nhanh (2x2 trên điện thoại) -->
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-lbl">Tổng Số Ô</div>
+            <div class="kpi-val">${slotCount} Ô</div>
+            <div class="kpi-sub">${paperLabel}${adminOn ? ' • Admin sửa được' : ''}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Ô Đang Lưu Mẫu</div>
+            <div class="kpi-val">${occupiedCount} / ${slotCount}</div>
+            <div class="kpi-sub">${logs.length} lượt (Ca 1 + Ca 2)</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Mẫu Nhập Gần Nhất</div>
+            <div class="kpi-val">${latest ? `Ô ${latest.slot_no} (${fmtDayMonthVi(latest.sample_date)})` : 'Chưa có'}</div>
+            <div class="kpi-sub">${latest ? `${latest.shift === 'CA1' ? 'Ca 1' : 'Ca 2'} • Lượt ${latest.cycle_no}${latest.heat_grade ? ' • ' + esc(latest.heat_grade) : ''}` : 'Bấm ô để bắt đầu'}</div>
+          </div>
+          <div class="kpi-card kpi-suggest" onclick="${editable ? `SampleRack.openQuickEntry('${areaCode}')` : `SampleRack.openKcsLoginModal()`}">
+            <div class="kpi-lbl">Gợi Ý Tiếp Theo</div>
+            <div class="kpi-val">Ô ${suggestion.slotNo} (${suggestion.shiftMode === 'BOTH' ? 'C1+C2' : (suggestion.shiftMode === 'CA1' ? 'Ca 1' : 'Ca 2')})</div>
+            <div class="kpi-sub">${esc(suggestion.reason)}</div>
+          </div>
+        </div>
+
+        <!-- Bộ lọc nâng cao (Thu gọn trên điện thoại) -->
+        <details class="sample-adv-filter" ${advOpenDefault ? 'open' : ''}>
+          <summary>
+            <span>🎛️ Bộ lọc nâng cao (Tháng / Số ô / Ca / Mác thép)${activeAdvFilters ? ` — Đang lọc ${activeAdvFilters} mục` : ''}</span>
+            <span style="font-size:11.5px; color:var(--muted);">Chạm để đóng/mở</span>
+          </summary>
+          <div class="trace-toolbar" style="margin-bottom:0; padding:8px 0 0; border:none; background:transparent;">
+            <div class="form-group">
+              <label>Lọc theo Tháng</label>
+              <input type="month" value="${esc(ui.traceMonth)}" onchange="SampleRack.setFilter('${areaCode}', 'traceMonth', this.value)" />
+            </div>
+            <div class="form-group">
+              <label>Số Ô (1 → ${slotCount})</label>
+              <input type="number" min="1" max="200" placeholder="Tất cả ô" value="${esc(ui.traceSlot)}" oninput="SampleRack.setFilter('${areaCode}', 'traceSlot', this.value)" />
+            </div>
+            <div class="form-group">
+              <label>Ca làm việc</label>
+              <select onchange="SampleRack.setFilter('${areaCode}', 'traceShift', this.value)">
+                <option value="" ${ui.traceShift === '' ? 'selected' : ''}>Tất cả (Ca 1 + Ca 2)</option>
+                <option value="CA1" ${ui.traceShift === 'CA1' ? 'selected' : ''}>Chỉ Ca 1</option>
+                <option value="CA2" ${ui.traceShift === 'CA2' ? 'selected' : ''}>Chỉ Ca 2</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label>Mác thép / Mẻ / Ghi chú / Người nhập</label>
+              <input type="text" placeholder="VD: WCB, FCD450, mẻ 12..." value="${esc(ui.traceQ)}" oninput="SampleRack.setFilter('${areaCode}', 'traceQ', this.value)" />
+            </div>
+          </div>
+        </details>
+
         <!-- Sub-tabs chuyển đổi góc nhìn -->
         <div class="subview-bar">
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
-            <button class="pill ${ui.view === 'rack' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'rack')">🧱 Sơ Đồ Giá / Khay (${slotCount} Ô)</button>
-            <button class="pill ${ui.view === 'matrix' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'matrix')">📄 Xem Dạng Biểu Mẫu Giấy (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
-            <button class="pill ${ui.view === 'history' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'history')">📜 Nhật Ký Truy Xuất (${traceMatches.length})</button>
+            <button class="pill ${ui.view === 'rack' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'rack')">🧱 Sơ Đồ (${slotCount} Ô)</button>
+            <button class="pill ${ui.view === 'matrix' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'matrix')">📄 Biểu Mẫu (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
+            <button class="pill ${ui.view === 'history' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'history')">📜 Nhật Ký (${traceMatches.length})</button>
           </div>
           <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; color:var(--muted); cursor:pointer;">
             <input type="checkbox" ${ui.includeShift ? 'checked' : ''} onchange="SampleRack.setFilter('${areaCode}', 'includeShift', this.checked)" />
-            Hiện ký hiệu Ca (C1/C2) khi xem Form & xuất Excel
+            Hiện ký hiệu Ca (C1/C2) khi xem Form &amp; xuất Excel
           </label>
         </div>
       </div>
@@ -573,13 +607,13 @@
              onclick="SampleRack.openSlotModal('${areaCode}', ${s})">
           <div class="slot-head">
             <span class="slot-num">Ô ${s}</span>
-            <span class="slot-cycle">${h ? `Lượt ${h.cycleNo}` : 'Trống'}</span>
+            <span class="slot-cycle">${h ? `L.${h.cycleNo}` : 'Trống'}</span>
           </div>
           <div class="slot-date">${h ? fmtDayMonthVi(h.latestDate) : '—'}</div>
           <div class="slot-date-full">${h ? fmtDateVi(h.latestDate) : 'Chưa có mẫu'}</div>
           <div class="slot-shifts">
-            <span class="shift-pill ${ca1Done ? 'done' : 'missing'}">${ca1Done ? '✓ Ca 1' : '○ Ca 1'}</span>
-            <span class="shift-pill ${ca2Done ? 'done' : 'missing'}">${ca2Done ? '✓ Ca 2' : '○ Ca 2'}</span>
+            <span class="shift-pill ${ca1Done ? 'done' : 'missing'}"><span class="shift-full">${ca1Done ? '✓ Ca 1' : '○ Ca 1'}</span><span class="shift-short">${ca1Done ? 'C1 ✓' : 'C1 ○'}</span></span>
+            <span class="shift-pill ${ca2Done ? 'done' : 'missing'}"><span class="shift-full">${ca2Done ? '✓ Ca 2' : '○ Ca 2'}</span><span class="shift-short">${ca2Done ? 'C2 ✓' : 'C2 ○'}</span></span>
           </div>
           <div class="slot-meta">
             ${sampleMeta && sampleMeta.heat_grade ? `<span class="slot-grade">${esc(sampleMeta.heat_grade)}</span>` : ''}
@@ -1354,6 +1388,83 @@
     closeChangeKcsPinModal();
   }
 
+  // ==================== MÃ QR & LINK DÁN XƯỞNG ====================
+  function getDirectLink(areaCode) {
+    const slug = areaCode === 'DISA' ? 'disa' : 'duc1';
+    if (window.location.protocol === 'file:') {
+      return `https://h2o86.github.io/VICO_material/?tab=${slug}`;
+    }
+    const u = new URL(window.location.href);
+    u.hash = '';
+    u.search = `?tab=${slug}`;
+    return u.toString();
+  }
+
+  function getQrImageUrl(targetUrl) {
+    return `https://api.qrserver.com/v1/create-qr-code/?size=280x280&margin=8&data=${encodeURIComponent(targetUrl)}`;
+  }
+
+  function openQrModal(areaCode) {
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const link = getDirectLink(areaCode);
+    document.getElementById('qr-area-code').value = areaCode;
+    document.getElementById('qr-modal-title').textContent = `📱 Mã QR — ${cfg.area_name}`;
+    document.getElementById('qr-link-input').value = link;
+    document.getElementById('qr-code-img').src = getQrImageUrl(link);
+    document.getElementById('sample-qr-modal').classList.add('open');
+  }
+
+  function closeQrModal() {
+    document.getElementById('sample-qr-modal').classList.remove('open');
+  }
+
+  async function copyQrLink() {
+    const val = document.getElementById('qr-link-input').value;
+    try {
+      await navigator.clipboard.writeText(val);
+      alert('Đã sao chép đường dẫn: ' + val);
+    } catch (e) {
+      document.getElementById('qr-link-input').select();
+      alert('Hãy nhấn Ctrl+C để sao chép link đang được bôi đen!');
+    }
+  }
+
+  function printQrPoster() {
+    const areaCode = document.getElementById('qr-area-code').value || 'DISA';
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const link = getDirectLink(areaCode);
+    const qrSrc = getQrImageUrl(link);
+    const win = window.open('', '_blank', 'width=560,height=680');
+    if (!win) {
+      return alert('Trình duyệt đã chặn popup. Vui lòng cho phép mở popup để in phiếu QR.');
+    }
+    win.document.write(`<!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><title>QR ${esc(cfg.area_name)}</title>
+      <style>
+        @page { size: A5 portrait; margin: 10mm; }
+        body { font-family: Arial, sans-serif; text-align: center; color: #0f172a; padding: 16px; }
+        .poster { border: 3px solid #1e3a8a; border-radius: 14px; padding: 20px 16px; max-width: 420px; margin: 0 auto; }
+        .org { font-size: 13px; font-weight: 700; color: #475569; letter-spacing: 0.5px; }
+        .title { font-size: 22px; font-weight: 800; color: #1e3a8a; margin: 6px 0 4px; text-transform: uppercase; }
+        .area { font-size: 18px; font-weight: 800; color: #b45309; margin-bottom: 14px; }
+        img { width: 250px; height: 250px; border: 1px solid #cbd5e1; padding: 8px; border-radius: 8px; }
+        .hint { margin-top: 12px; font-size: 14px; font-weight: 700; color: #0f172a; }
+        .sub { margin-top: 6px; font-size: 12px; color: #475569; word-break: break-all; }
+        @media print { .no-print { display: none; } }
+      </style>
+    </head><body>
+      <div class="no-print" style="margin-bottom:12px;"><button onclick="window.print()" style="padding:8px 16px; font-size:14px; cursor:pointer;">🖨️ In Phiếu QR</button></div>
+      <div class="poster">
+        <div class="org">CÔNG TY ĐÚC VICO — KCS</div>
+        <div class="title">${esc(cfg.form_title)}</div>
+        <div class="area">${esc(cfg.area_name)} (${cfg.slot_count} Ô)</div>
+        <img src="${qrSrc}" alt="QR Code" />
+        <div class="hint">📱 Quét mã QR bằng Camera / Zalo để xem vị trí ô lưu mẫu ngay (Không cần tài khoản)</div>
+        <div class="sub">${esc(link)}</div>
+      </div>
+    </body></html>`);
+    win.document.close();
+  }
+
   // ==================== XUẤT EXCEL & IN ====================
   function getExportOptions(areaCode) {
     const ui = STATE.ui[areaCode];
@@ -1407,6 +1518,7 @@
 
   global.SampleRack = {
     init,
+    quickSyncFromGas,
     onTabOpen,
     onAdminStateChanged,
     applyCloudData,
@@ -1435,6 +1547,10 @@
     openChangeKcsPinModal,
     closeChangeKcsPinModal,
     submitChangeKcsPin,
+    openQrModal,
+    closeQrModal,
+    copyQrLink,
+    printQrPoster,
     getExportData,
     exportExcel,
     printSheet
