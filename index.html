@@ -1211,7 +1211,7 @@
       <div class="modal-header">
         <div>
           <h2 id="slot-detail-title" style="font-size:17px;">Chi Tiết Ô Lưu Mẫu</h2>
-          <p style="font-size:12px; color:#93c5fd;">Lịch sử các mẫu đã đặt vào ô này theo từng ngày và Ca 1 / Ca 2</p>
+          <p id="slot-detail-sub" style="font-size:12px; color:#93c5fd;">Lịch sử các mẫu đã đặt vào ô này theo từng ngày và Ca 1 / Ca 2</p>
         </div>
         <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:#475569;" onclick="SampleRack.closeSlotModal()">✖</button>
       </div>
@@ -1225,7 +1225,7 @@
       <div class="modal-header">
         <div>
           <h2 id="se-modal-title" style="font-size:17px;">➕ Nhập Mẫu Kiểm Soát</h2>
-          <p style="font-size:12px; color:#93c5fd;">Bắt buộc: Ngày mẫu, Số ô và Ca (Ca 1 / Ca 2 / Cả 2 ca)</p>
+          <p id="se-modal-sub" style="font-size:12px; color:#93c5fd;">Bắt buộc: Ngày mẫu, Số ô và Ca (Ca 1 / Ca 2 / Cả 2 ca)</p>
         </div>
         <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:#475569;" onclick="SampleRack.closeEntryModal()">✖</button>
       </div>
@@ -1246,7 +1246,7 @@
           </div>
         </div>
 
-        <div class="form-group" style="margin-bottom:12px;">
+        <div class="form-group" id="se-shift-group" style="margin-bottom:12px;">
           <label>Ca sản xuất (*)</label>
           <div class="shift-radio-group">
             <label class="shift-radio-opt" id="se-shift-both-wrap">

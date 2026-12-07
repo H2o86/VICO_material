@@ -68,12 +68,16 @@
         traceShift: '',
         traceQ: '',
         matrixMonth: '',
-        includeShift: true,
+        includeShift: false,
         highlightSlot: null,
         cycleStart: null
       }
     }
   };
+
+  function areaUsesShift(areaCode) {
+    return areaCode === 'DISA';
+  }
 
   function esc(str) {
     if (str === null || str === undefined) return '';
@@ -290,6 +294,19 @@
     }
 
     const latest = logs[0];
+    if (!areaUsesShift(areaCode)) {
+      const nextSlot = (latest.slot_no % slotCount) + 1;
+      const holders = getCurrentSlotHolders(areaCode);
+      const nextHolder = holders[nextSlot];
+      const nextCycle = nextHolder ? (nextHolder.cycleNo + 1) : Math.max(1, latest.cycle_no);
+      return {
+        slotNo: nextSlot,
+        shiftMode: 'CA1',
+        cycleNo: nextCycle,
+        reason: `Mẫu gần nhất ở Ô ${latest.slot_no} (${fmtDayMonthVi(latest.sample_date)}) → gợi ý Ô ${nextSlot}`
+      };
+    }
+
     const sameLatestSlotLogs = logs.filter(
       l => l.sample_date === latest.sample_date && l.slot_no === latest.slot_no && l.cycle_no === latest.cycle_no
     );
@@ -408,12 +425,22 @@
         : `<span class="badge" style="background:#e2e8f0; color:#334155;">👁️ Ai cũng xem được (Khóa nhập)</span>`;
 
     // Traceability filter
+    const useShift = areaUsesShift(areaCode);
     const traceMatches = filterLogsByUi(logs, ui);
-    const activeAdvFilters = [ui.traceMonth, ui.traceSlot, ui.traceShift, ui.traceQ].filter(Boolean).length;
+    const activeAdvFilters = [ui.traceMonth, ui.traceSlot, useShift ? ui.traceShift : '', ui.traceQ].filter(Boolean).length;
     const advOpenDefault = (typeof window !== 'undefined' && window.innerWidth > 768) || activeAdvFilters > 0;
     let traceHighlightHtml = '';
     if (ui.traceDate) {
-      const dayHits = logs.filter(l => l.sample_date === ui.traceDate);
+      const dayHitsRaw = logs.filter(l => l.sample_date === ui.traceDate);
+      const dayHits = useShift ? dayHitsRaw : (() => {
+        const seen = new Set();
+        return dayHitsRaw.filter(h => {
+          const k = `${h.slot_no}__${h.cycle_no}`;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+      })();
       if (dayHits.length) {
         traceHighlightHtml = `
           <div class="trace-box trace-found">
@@ -429,7 +456,7 @@
                   : `<span style="color:#b45309; font-weight:700;">⚠️ Đã thay bởi mẫu ${fmtDateVi(curHolder ? curHolder.latestDate : '')}</span>`;
                 return `
                   <div class="trace-chip">
-                    <b>Ô số ${h.slot_no}</b> • ${h.shift === 'CA1' ? 'Ca 1' : 'Ca 2'} (Lượt ${h.cycle_no})
+                    <b>Ô số ${h.slot_no}</b>${useShift ? ` • ${h.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}` : ''} (Lượt ${h.cycle_no})
                     ${h.heat_grade ? ` • Mác/Mẻ: <b>${esc(h.heat_grade)}</b>` : ''}
                     • ${statusTxt}
                     <button class="btn btn-outline btn-sm" style="margin-left:6px; padding:2px 8px;" onclick="SampleRack.focusSlot('${areaCode}', ${h.slot_no})">Xem ô</button>
@@ -503,16 +530,16 @@
           <div class="kpi-card">
             <div class="kpi-lbl">Ô Đang Lưu Mẫu</div>
             <div class="kpi-val">${occupiedCount} / ${slotCount}</div>
-            <div class="kpi-sub">${logs.length} lượt (Ca 1 + Ca 2)</div>
+            <div class="kpi-sub">${logs.length} lượt${useShift ? ' (Ca 1 + Ca 2)' : ' mẫu'}</div>
           </div>
           <div class="kpi-card">
             <div class="kpi-lbl">Mẫu Nhập Gần Nhất</div>
             <div class="kpi-val">${latest ? `Ô ${latest.slot_no} (${fmtDayMonthVi(latest.sample_date)})` : 'Chưa có'}</div>
-            <div class="kpi-sub">${latest ? `${latest.shift === 'CA1' ? 'Ca 1' : 'Ca 2'} • Lượt ${latest.cycle_no}${latest.heat_grade ? ' • ' + esc(latest.heat_grade) : ''}` : 'Bấm ô để bắt đầu'}</div>
+            <div class="kpi-sub">${latest ? `${useShift ? (latest.shift === 'CA1' ? 'Ca 1 • ' : 'Ca 2 • ') : ''}Lượt ${latest.cycle_no}${latest.heat_grade ? ' • ' + esc(latest.heat_grade) : ''}` : 'Bấm ô để bắt đầu'}</div>
           </div>
           <div class="kpi-card kpi-suggest" onclick="${editable ? `SampleRack.openQuickEntry('${areaCode}')` : `SampleRack.openKcsLoginModal()`}">
             <div class="kpi-lbl">Gợi Ý Tiếp Theo</div>
-            <div class="kpi-val">Ô ${suggestion.slotNo} (${suggestion.shiftMode === 'BOTH' ? 'C1+C2' : (suggestion.shiftMode === 'CA1' ? 'Ca 1' : 'Ca 2')})</div>
+            <div class="kpi-val">Ô ${suggestion.slotNo}${useShift ? ` (${suggestion.shiftMode === 'BOTH' ? 'C1+C2' : (suggestion.shiftMode === 'CA1' ? 'Ca 1' : 'Ca 2')})` : ''}</div>
             <div class="kpi-sub">${esc(suggestion.reason)}</div>
           </div>
         </div>
@@ -520,7 +547,7 @@
         <!-- Bộ lọc nâng cao (Thu gọn trên điện thoại) -->
         <details class="sample-adv-filter" ${advOpenDefault ? 'open' : ''}>
           <summary>
-            <span>🎛️ Bộ lọc nâng cao (Tháng / Số ô / Ca / Mác thép)${activeAdvFilters ? ` — Đang lọc ${activeAdvFilters} mục` : ''}</span>
+            <span>🎛️ Bộ lọc nâng cao (Tháng / Số ô${useShift ? ' / Ca' : ''} / Mác thép)${activeAdvFilters ? ` — Đang lọc ${activeAdvFilters} mục` : ''}</span>
             <span style="font-size:11.5px; color:var(--muted);">Chạm để đóng/mở</span>
           </summary>
           <div class="trace-toolbar" style="margin-bottom:0; padding:8px 0 0; border:none; background:transparent;">
@@ -532,6 +559,7 @@
               <label>Số Ô (1 → ${slotCount})</label>
               <input type="number" min="1" max="200" placeholder="Tất cả ô" value="${esc(ui.traceSlot)}" oninput="SampleRack.setFilter('${areaCode}', 'traceSlot', this.value)" />
             </div>
+            ${useShift ? `
             <div class="form-group">
               <label>Ca làm việc</label>
               <select onchange="SampleRack.setFilter('${areaCode}', 'traceShift', this.value)">
@@ -539,7 +567,7 @@
                 <option value="CA1" ${ui.traceShift === 'CA1' ? 'selected' : ''}>Chỉ Ca 1</option>
                 <option value="CA2" ${ui.traceShift === 'CA2' ? 'selected' : ''}>Chỉ Ca 2</option>
               </select>
-            </div>
+            </div>` : ''}
             <div class="form-group">
               <label>Mác thép / Mẻ / Ghi chú / Người nhập</label>
               <input type="text" placeholder="VD: WCB, FCD450, mẻ 12..." value="${esc(ui.traceQ)}" oninput="SampleRack.setFilter('${areaCode}', 'traceQ', this.value)" />
@@ -554,10 +582,11 @@
             <button class="pill ${ui.view === 'matrix' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'matrix')">📄 Biểu Mẫu (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
             <button class="pill ${ui.view === 'history' ? 'active' : ''}" onclick="SampleRack.setView('${areaCode}', 'history')">📜 Nhật Ký (${traceMatches.length})</button>
           </div>
+          ${useShift ? `
           <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; color:var(--muted); cursor:pointer;">
             <input type="checkbox" ${ui.includeShift ? 'checked' : ''} onchange="SampleRack.setFilter('${areaCode}', 'includeShift', this.checked)" />
             Hiện ký hiệu Ca (C1/C2) khi xem Form &amp; xuất Excel
-          </label>
+          </label>` : ''}
         </div>
       </div>
 
@@ -591,6 +620,7 @@
     const slotCount = Math.max(1, Number(cfg.slot_count) || 18);
     const cols = Math.max(2, Math.min(8, Number(cfg.cols_per_row) || 6));
     const today = todayIso();
+    const useShift = areaUsesShift(areaCode);
 
     let cardsHtml = '';
     for (let s = 1; s <= slotCount; s++) {
@@ -611,10 +641,11 @@
           </div>
           <div class="slot-date">${h ? fmtDayMonthVi(h.latestDate) : '—'}</div>
           <div class="slot-date-full">${h ? fmtDateVi(h.latestDate) : 'Chưa có mẫu'}</div>
+          ${useShift ? `
           <div class="slot-shifts">
             <span class="shift-pill ${ca1Done ? 'done' : 'missing'}"><span class="shift-full">${ca1Done ? '✓ Ca 1' : '○ Ca 1'}</span><span class="shift-short">${ca1Done ? 'C1 ✓' : 'C1 ○'}</span></span>
             <span class="shift-pill ${ca2Done ? 'done' : 'missing'}"><span class="shift-full">${ca2Done ? '✓ Ca 2' : '○ Ca 2'}</span><span class="shift-short">${ca2Done ? 'C2 ✓' : 'C2 ○'}</span></span>
-          </div>
+          </div>` : ''}
           <div class="slot-meta">
             ${sampleMeta && sampleMeta.heat_grade ? `<span class="slot-grade">${esc(sampleMeta.heat_grade)}</span>` : ''}
             ${h ? `<span class="slot-hist">${h.historyCount} bản ghi</span>` : ''}
@@ -625,7 +656,7 @@
 
     return `
       <div class="card-title" style="margin-bottom:10px;">
-        <span>🧱 Sơ Đồ Trực Quan (${slotCount} Ô — Bấm vào từng ô để nhập mẫu Ca 1 / Ca 2 hoặc xem lịch sử ô)</span>
+        <span>🧱 Sơ Đồ Trực Quan (${slotCount} Ô — Bấm vào từng ô để nhập mẫu${useShift ? ' Ca 1 / Ca 2' : ''} hoặc xem lịch sử ô)</span>
         <span style="font-size:12px; color:var(--muted);">Viền xanh lá = Mẫu hôm nay • Viền cam = Đang truy xuất</span>
       </div>
       <div class="rack-grid" style="grid-template-columns: repeat(${cols}, minmax(135px, 1fr));">
@@ -730,11 +761,7 @@
             if (!byDate[e.sample_date]) byDate[e.sample_date] = new Set();
             byDate[e.sample_date].add(e.shift);
           });
-          txt = Object.keys(byDate).sort().map(d => {
-            if (!includeShift) return fmtShortVi(d);
-            const shs = [...byDate[d]].sort().map(s => (s === 'CA1' ? 'C1' : 'C2')).join(',');
-            return `${fmtShortVi(d)} <span style="font-size:10.5px; color:#475569;">(${shs})</span>`;
-          }).join('<br/>');
+          txt = Object.keys(byDate).sort().map(d => fmtShortVi(d)).join('<br/>');
         }
         colsHtml += `<td style="text-align:center; cursor:pointer;" onclick="SampleRack.openSlotModal('DUC1', ${slot}, ${cyc})">${txt}</td>`;
       });
@@ -771,6 +798,7 @@
     if (!matches.length) {
       return `<p style="text-align:center; color:var(--muted); padding:24px;">Không có bản ghi lưu mẫu nào khớp điều kiện lọc.</p>`;
     }
+    const useShift = areaUsesShift(areaCode);
     return `
       <div class="card-title">
         <span>📜 Nhật Ký Lưu Mẫu & Truy Xuất Chi Tiết (${matches.length} bản ghi)</span>
@@ -781,7 +809,7 @@
             <tr>
               <th>Ngày Mẫu</th>
               <th>Số Ô</th>
-              <th>Ca</th>
+              ${useShift ? '<th>Ca</th>' : ''}
               <th>Lượt</th>
               <th>Mác Thép / Số Mẻ</th>
               <th>Người Nhập</th>
@@ -798,7 +826,7 @@
                 <tr>
                   <td><b>${fmtDateVi(l.sample_date)}</b></td>
                   <td><span class="badge badge-std" style="cursor:pointer;" onclick="SampleRack.focusSlot('${areaCode}', ${l.slot_no})">Ô ${l.slot_no}</span></td>
-                  <td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>
+                  ${useShift ? `<td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>` : ''}
                   <td>Lượt ${l.cycle_no}</td>
                   <td>${esc(l.heat_grade || '—')}</td>
                   <td>${esc(l.created_by || '—')}</td>
@@ -893,17 +921,26 @@
 
   function openSlotModal(areaCode, slotNo, preferredCycle = null) {
     const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const useShift = areaUsesShift(areaCode);
     const logs = getAreaLogs(areaCode).filter(l => l.slot_no === Number(slotNo));
     const today = todayIso();
     const todayLogs = logs.filter(l => l.sample_date === today);
-    let defaultShift = 'BOTH';
-    if (todayLogs.some(l => l.shift === 'CA1') && !todayLogs.some(l => l.shift === 'CA2')) {
-      defaultShift = 'CA2';
-    } else if (!todayLogs.some(l => l.shift === 'CA1') && todayLogs.some(l => l.shift === 'CA2')) {
-      defaultShift = 'CA1';
+    let defaultShift = useShift ? 'BOTH' : 'CA1';
+    if (useShift) {
+      if (todayLogs.some(l => l.shift === 'CA1') && !todayLogs.some(l => l.shift === 'CA2')) {
+        defaultShift = 'CA2';
+      } else if (!todayLogs.some(l => l.shift === 'CA1') && todayLogs.some(l => l.shift === 'CA2')) {
+        defaultShift = 'CA1';
+      }
     }
 
     document.getElementById('slot-detail-title').textContent = `${cfg.area_name} — Chi Tiết Ô Số ${slotNo}`;
+    const subEl = document.getElementById('slot-detail-sub');
+    if (subEl) {
+      subEl.textContent = useShift
+        ? 'Lịch sử các mẫu đã đặt vào ô này theo từng ngày và Ca 1 / Ca 2'
+        : 'Lịch sử các mẫu đã đặt vào ô này theo từng ngày';
+    }
     const editable = canEditSamples();
     const adminOn = isAdminActive();
 
@@ -925,7 +962,7 @@
           <thead>
             <tr>
               <th>Ngày Mẫu</th>
-              <th>Ca</th>
+              ${useShift ? '<th>Ca</th>' : ''}
               <th>Lượt</th>
               <th>Mác Thép / Mẻ</th>
               <th>Người Nhập</th>
@@ -937,7 +974,7 @@
             ${logs.length ? logs.map(l => `
               <tr>
                 <td><b>${fmtDateVi(l.sample_date)}</b></td>
-                <td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>
+                ${useShift ? `<td><span class="badge ${l.shift === 'CA1' ? 'badge-internal' : 'badge-std'}">${l.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}</span></td>` : ''}
                 <td>Lượt ${l.cycle_no}</td>
                 <td>${esc(l.heat_grade || '—')}</td>
                 <td>${esc(l.created_by || '—')}</td>
@@ -947,7 +984,7 @@
                   ${adminOn ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}', true)">🗑️</button>` : ''}
                 </td>
               </tr>
-            `).join('') : `<tr><td colspan="7" style="text-align:center; color:var(--muted); padding:18px;">Ô số ${slotNo} hiện chưa có mẫu nào.</td></tr>`}
+            `).join('') : `<tr><td colspan="${useShift ? 7 : 6}" style="text-align:center; color:var(--muted); padding:18px;">Ô số ${slotNo} hiện chưa có mẫu nào.</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -984,9 +1021,19 @@
       ? opts.createdBy
       : (localStorage.getItem(OPERATOR_STORAGE_KEY) || '');
 
-    const shiftVal = opts.shiftMode || 'BOTH';
+    const useShift = areaUsesShift(areaCode);
+    const shiftGroupEl = document.getElementById('se-shift-group');
+    const modalSubEl = document.getElementById('se-modal-sub');
+    if (shiftGroupEl) shiftGroupEl.style.display = useShift ? 'block' : 'none';
+    if (modalSubEl) {
+      modalSubEl.textContent = useShift
+        ? 'Bắt buộc: Ngày mẫu, Số ô và Ca (Ca 1 / Ca 2 / Cả 2 ca)'
+        : 'Bắt buộc: Ngày mẫu và Số ô';
+    }
+
+    const shiftVal = useShift ? (opts.shiftMode || 'BOTH') : 'CA1';
     const bothLabel = document.getElementById('se-shift-both-wrap');
-    if (opts.editId) {
+    if (!useShift || opts.editId) {
       bothLabel.style.display = 'none';
       setRadioShift(shiftVal === 'CA2' ? 'CA2' : 'CA1');
     } else {
@@ -1049,6 +1096,7 @@
     const shiftMode = getSelectedShiftMode();
     const editId = document.getElementById('se-edit-id').value;
 
+    const useShift = areaUsesShift(areaCode);
     const holders = getCurrentSlotHolders(areaCode);
     const h = holders[slotNo];
     const logs = getAreaLogs(areaCode);
@@ -1060,15 +1108,17 @@
     } else if (h && h.latestDate === sampleDate) {
       const has1 = !!h.ca1;
       const has2 = !!h.ca2;
-      if ((shiftMode === 'CA2' && has1 && !has2) || (shiftMode === 'CA1' && !has1 && has2)) {
+      if (useShift && ((shiftMode === 'CA2' && has1 && !has2) || (shiftMode === 'CA1' && !has1 && has2))) {
         msgs.push(`✅ <b>Ô ${slotNo}</b> ngày ${fmtDateVi(sampleDate)} đã có ${has1 ? 'Ca 1' : 'Ca 2'}. Bạn đang bổ sung ca còn lại vào cùng Lượt ${h.cycleNo}.`);
       } else if (!editId) {
-        msgs.push(`ℹ️ <b>Ô ${slotNo}</b> ngày ${fmtDateVi(sampleDate)} đã có dữ liệu (${has1 ? 'Ca 1 ' : ''}${has2 ? 'Ca 2' : ''}). Nếu lưu trùng ca sẽ cập nhật lại thông tin ca đó.`);
+        msgs.push(`ℹ️ <b>Ô ${slotNo}</b> ngày ${fmtDateVi(sampleDate)} đã có dữ liệu${useShift ? ` (${has1 ? 'Ca 1 ' : ''}${has2 ? 'Ca 2' : ''})` : ''}. Lưu lại sẽ cập nhật thông tin ô này.`);
       }
     }
 
     if (sameDayOtherSlots.length) {
-      const slotList = [...new Set(sameDayOtherSlots.map(x => `Ô ${x.slot_no} (${x.shift === 'CA1' ? 'C1' : 'C2'})`))].join(', ');
+      const slotList = useShift
+        ? [...new Set(sameDayOtherSlots.map(x => `Ô ${x.slot_no} (${x.shift === 'CA1' ? 'C1' : 'C2'})`))].join(', ')
+        : [...new Set(sameDayOtherSlots.map(x => `Ô ${x.slot_no}`))].join(', ');
       msgs.push(`📌 Lưu ý: Ngày <b>${fmtDateVi(sampleDate)}</b> đã có mẫu nhập tại: ${slotList}.`);
     }
 
@@ -1101,9 +1151,12 @@
     }
     if (createdBy) localStorage.setItem(OPERATOR_STORAGE_KEY, createdBy);
 
-    const shifts = editId
-      ? [shiftMode === 'CA2' ? 'CA2' : 'CA1']
-      : (shiftMode === 'BOTH' ? ['CA1', 'CA2'] : [shiftMode]);
+    const useShift = areaUsesShift(areaCode);
+    const shifts = !useShift
+      ? ['CA1']
+      : editId
+        ? [shiftMode === 'CA2' ? 'CA2' : 'CA1']
+        : (shiftMode === 'BOTH' ? ['CA1', 'CA2'] : [shiftMode]);
 
     const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
     const items = shifts.map(sh => ({
@@ -1475,7 +1528,7 @@
     const cycleStart = ui.cycleStart || Math.max(1, maxCycle - numCycles + 1);
     return {
       month: areaCode === 'DISA' ? (ui.matrixMonth || '') : '',
-      includeShift: ui.includeShift !== false,
+      includeShift: areaUsesShift(areaCode) ? (ui.includeShift !== false) : false,
       cycleStart,
       cycleCount: numCycles
     };

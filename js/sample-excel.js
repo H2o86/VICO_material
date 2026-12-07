@@ -50,7 +50,8 @@
   async function exportSampleRackExcel(areaCode, options = {}) {
     const code = String(areaCode || '').toUpperCase();
     const month = (options.month || '').trim();
-    const includeShift = options.includeShift !== false;
+    const useShift = code === 'DISA';
+    const includeShift = useShift ? (options.includeShift !== false) : false;
     const cycleStart = options.cycleStart || '';
     const cycleCount = options.cycleCount || '';
 
@@ -243,7 +244,9 @@
 
     // Sheet 2: Lịch sử truy xuất chi tiết
     const wsLog = wb.addWorksheet('Lich_Su_Chi_Tiet');
-    const headers = ['STT', 'Khu Vực', 'Ngày Mẫu', 'Số Ô', 'Ca', 'Lượt', 'Mác Thép / Số Mẻ', 'Người Nhập', 'Ghi Chú', 'Cập Nhật Lúc'];
+    const headers = useShift
+      ? ['STT', 'Khu Vực', 'Ngày Mẫu', 'Số Ô', 'Ca', 'Lượt', 'Mác Thép / Số Mẻ', 'Người Nhập', 'Ghi Chú', 'Cập Nhật Lúc']
+      : ['STT', 'Khu Vực', 'Ngày Mẫu', 'Số Ô', 'Lượt', 'Mác Thép / Số Mẻ', 'Người Nhập', 'Ghi Chú', 'Cập Nhật Lúc'];
     const hRow = wsLog.addRow(headers);
     hRow.height = 22;
     hRow.eachCell(cell => {
@@ -256,20 +259,13 @@
       b.sample_date.localeCompare(a.sample_date) || (b.cycle_no - a.cycle_no) || (a.slot_no - b.slot_no)
     );
     sortedDesc.forEach((l, idx) => {
-      wsLog.addRow([
-        idx + 1,
-        l.area_code,
-        l.sample_date,
-        l.slot_no,
-        l.shift === 'CA1' ? 'Ca 1' : 'Ca 2',
-        l.cycle_no || 1,
-        l.heat_grade || '',
-        l.created_by || '',
-        l.note || '',
-        l.updated_at || l.created_at || ''
-      ]);
+      const rowData = useShift
+        ? [idx + 1, l.area_code, l.sample_date, l.slot_no, l.shift === 'CA1' ? 'Ca 1' : 'Ca 2', l.cycle_no || 1, l.heat_grade || '', l.created_by || '', l.note || '', l.updated_at || l.created_at || '']
+        : [idx + 1, l.area_code, l.sample_date, l.slot_no, l.cycle_no || 1, l.heat_grade || '', l.created_by || '', l.note || '', l.updated_at || l.created_at || ''];
+      wsLog.addRow(rowData);
     });
-    [7, 10, 14, 9, 10, 8, 22, 16, 30, 20].forEach((w, i) => {
+    const widths = useShift ? [7, 10, 14, 9, 10, 8, 22, 16, 30, 20] : [7, 10, 14, 9, 8, 22, 16, 30, 20];
+    widths.forEach((w, i) => {
       wsLog.getColumn(i + 1).width = w;
     });
 
@@ -290,7 +286,7 @@
     const { config, logs } = store;
     const slotCount = Math.max(1, Number(config.slot_count) || (code === 'DISA' ? 18 : 24));
     const formTitle = config.form_title || (code === 'DISA' ? 'BẢNG LƯU MẪU PHÂN TÍCH' : 'GIÁ LƯU MẪU KIỂM SOÁT');
-    const includeShift = options.includeShift !== false;
+    const includeShift = code === 'DISA' ? (options.includeShift !== false) : false;
     const month = (options.month || '').trim();
     const esc = s => String(s || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 

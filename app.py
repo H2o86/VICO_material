@@ -1712,14 +1712,7 @@ def export_sample_rack_excel(
                     by_d = defaultdict(set)
                     for e in entries:
                         by_d[e["sample_date"]].add(e["shift"])
-                    parts = []
-                    for d_str in sorted(by_d.keys()):
-                        shs = sorted(by_d[d_str])
-                        if include_shift:
-                            sh_lbl = ",".join("C1" if s == "CA1" else "C2" for s in shs)
-                            parts.append(f"{_fmt_short_date(d_str)} ({sh_lbl})")
-                        else:
-                            parts.append(_fmt_short_date(d_str))
+                    parts = [_fmt_short_date(d_str) for d_str in sorted(by_d.keys())]
                     text = "\n".join(parts)
                 cell = ws.cell(row=r_idx, column=col_i, value=text)
                 cell.font = Font(name="Times New Roman", size=10)
@@ -1741,11 +1734,13 @@ def export_sample_rack_excel(
         ws.page_margins.bottom = 0.35
 
     # Sheet 2: Lịch sử truy xuất chi tiết
+    use_shift = code == "DISA"
     ws_log = wb.create_sheet(title="Lich_Su_Chi_Tiet")
-    log_headers = [
-        "STT", "Khu Vực", "Ngày Mẫu", "Số Ô", "Ca", "Lượt",
-        "Mác Thép / Số Mẻ", "Người Nhập", "Ghi Chú", "Cập Nhật Lúc",
-    ]
+    log_headers = (
+        ["STT", "Khu Vực", "Ngày Mẫu", "Số Ô", "Ca", "Lượt", "Mác Thép / Số Mẻ", "Người Nhập", "Ghi Chú", "Cập Nhật Lúc"]
+        if use_shift
+        else ["STT", "Khu Vực", "Ngày Mẫu", "Số Ô", "Lượt", "Mác Thép / Số Mẻ", "Người Nhập", "Ghi Chú", "Cập Nhật Lúc"]
+    )
     ws_log.append(log_headers)
     h_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
     h_font = Font(name="Arial", size=10, bold=True, color="FFFFFF")
@@ -1757,19 +1752,33 @@ def export_sample_rack_excel(
 
     for idx, l in enumerate(reversed(logs), 1):
         shift_lbl = "Ca 1" if l["shift"] == "CA1" else "Ca 2"
-        ws_log.append([
-            idx,
-            l["area_code"],
-            l["sample_date"],
-            l["slot_no"],
-            shift_lbl,
-            l.get("cycle_no") or 1,
-            l.get("heat_grade") or "",
-            l.get("created_by") or "",
-            l.get("note") or "",
-            l.get("updated_at") or l.get("created_at") or "",
-        ])
-    for i, w in enumerate([7, 10, 14, 9, 10, 8, 22, 16, 30, 20], 1):
+        if use_shift:
+            ws_log.append([
+                idx,
+                l["area_code"],
+                l["sample_date"],
+                l["slot_no"],
+                shift_lbl,
+                l.get("cycle_no") or 1,
+                l.get("heat_grade") or "",
+                l.get("created_by") or "",
+                l.get("note") or "",
+                l.get("updated_at") or l.get("created_at") or "",
+            ])
+        else:
+            ws_log.append([
+                idx,
+                l["area_code"],
+                l["sample_date"],
+                l["slot_no"],
+                l.get("cycle_no") or 1,
+                l.get("heat_grade") or "",
+                l.get("created_by") or "",
+                l.get("note") or "",
+                l.get("updated_at") or l.get("created_at") or "",
+            ])
+    col_widths = [7, 10, 14, 9, 10, 8, 22, 16, 30, 20] if use_shift else [7, 10, 14, 9, 8, 22, 16, 30, 20]
+    for i, w in enumerate(col_widths, 1):
         ws_log.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
 
     buf = io.BytesIO()
