@@ -839,7 +839,7 @@
                   </td>
                   <td style="text-align:right; white-space:nowrap;">
                     ${editable ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.openEditLogModal('${esc(l.id)}')">✏️ Sửa</button>` : ''}
-                    ${adminOn ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}')">🗑️ Xóa</button>` : ''}
+                    ${editable ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}')">🗑️ Xóa</button>` : ''}
                   </td>
                 </tr>
               `;
@@ -981,7 +981,7 @@
                 <td style="font-size:12px;">${esc(l.note || '—')}</td>
                 <td style="text-align:right; white-space:nowrap;">
                   ${editable ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.closeSlotModal(); SampleRack.openEditLogModal('${esc(l.id)}')">✏️</button>` : ''}
-                  ${adminOn ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}', true)">🗑️</button>` : ''}
+                  ${editable ? `<button class="btn btn-danger btn-sm" onclick="SampleRack.deleteLog('${areaCode}', '${esc(l.id)}', true)">🗑️</button>` : ''}
                 </td>
               </tr>
             `).join('') : `<tr><td colspan="${useShift ? 7 : 6}" style="text-align:center; color:var(--muted); padding:18px;">Ô số ${slotNo} hiện chưa có mẫu nào.</td></tr>`}
@@ -1235,27 +1235,93 @@
     }
   }
 
-  async function deleteLog(areaCode, logId, reopenSlotModal = false) {
-    if (!isAdminActive()) return alert('Chỉ Quản trị viên (Admin) mới được phép xóa bản ghi lịch sử!');
-    if (!confirm('Bạn có chắc chắn muốn xóa bản ghi lưu mẫu này không?')) return;
+  function deleteLog(areaCode, logId, reopenSlotModal = false) {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const target = STATE.logs.find(l => l.id === logId);
+    if (!target) return alert('Không tìm thấy bản ghi cần xóa!');
+
+    const useShift = areaUsesShift(areaCode);
+    const shiftText = useShift ? ` • ${target.shift === 'CA1' ? 'Ca 1' : 'Ca 2'}` : '';
+    const heatText = target.heat_grade ? ` • Mác/Mẻ: <b>${esc(target.heat_grade)}</b>` : '';
+    document.getElementById('sd-area-code').value = areaCode;
+    document.getElementById('sd-log-id').value = logId;
+    document.getElementById('sd-reopen-slot').value = reopenSlotModal ? '1' : '0';
+    document.getElementById('sd-summary').innerHTML =
+      `Bạn sắp xóa mẫu: <b>${esc(areaCode)}</b> — <b>Ô ${target.slot_no}</b> — Ngày <b>${fmtDateVi(target.sample_date)}</b>${shiftText} (Lượt ${target.cycle_no})${heatText}`;
+    document.getElementById('sd-password-input').value = '';
+    document.getElementById('sample-delete-confirm-modal').classList.add('open');
+    setTimeout(() => document.getElementById('sd-password-input').focus(), 80);
+  }
+
+  function closeDeleteConfirmModal() {
+    document.getElementById('sample-delete-confirm-modal').classList.remove('open');
+  }
+
+  async function confirmDeleteLog() {
+    if (!canEditSamples()) return openKcsLoginModal();
+    const areaCode = document.getElementById('sd-area-code').value;
+    const logId = document.getElementById('sd-log-id').value;
+    const reopenSlotModal = document.getElementById('sd-reopen-slot').value === '1';
+    const pw = document.getElementById('sd-password-input').value.trim();
+
+    if (!pw) return alert('Vui lòng nhập lại mã PIN KCS hoặc mật khẩu Admin để xác nhận xóa!');
 
     const target = STATE.logs.find(l => l.id === logId);
     const slotNo = target ? target.slot_no : null;
 
     if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
+      const checkRes = await fetch('/api/kcs/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: pw })
+      });
+      if (!checkRes.ok) {
+        return alert('Mật khẩu / Mã PIN xác nhận không chính xác!');
+      }
+      const headers = {};
+      if (isAdminActive() && typeof adminToken !== 'undefined' && adminToken) {
+        headers['X-Admin-Token'] = adminToken;
+      } else if (kcsToken) {
+        headers['X-Kcs-Token'] = kcsToken;
+      }
       const res = await fetch(`/api/sample-rack/logs/${encodeURIComponent(logId)}`, {
         method: 'DELETE',
-        headers: { 'X-Admin-Token': typeof adminToken !== 'undefined' ? adminToken : '' }
+        headers
       });
       const out = await res.json();
       if (!res.ok) return alert(out.detail || 'Không thể xóa bản ghi');
+      closeDeleteConfirmModal();
       await loadFromServerOrCloud(true);
     } else {
+      const pwHash = await sha256Hex(pw);
+      const adminHash = typeof getLocalAdminHash === 'function' ? getLocalAdminHash() : '';
+      let verified = (pwHash === getLocalKcsPinHash()) || (adminHash && pwHash === adminHash);
+
+      if (!verified && typeof pushToGoogleSheetCloud === 'function') {
+        const cloudCheck = await pushToGoogleSheetCloud('verify_kcs_pin', { kcs_pin_hash: pwHash });
+        if (cloudCheck.synced) {
+          verified = true;
+          localStorage.setItem(KCS_PIN_HASH_STORAGE_KEY, pwHash);
+        }
+      }
+      if (!verified) {
+        return alert('Mật khẩu / Mã PIN xác nhận không chính xác!');
+      }
+
       STATE.logs = STATE.logs.filter(l => l.id !== logId);
       saveCacheToStorage();
+      closeDeleteConfirmModal();
       renderArea(areaCode);
+
       if (typeof pushToGoogleSheetCloud === 'function') {
-        await pushToGoogleSheetCloud('sample_delete_log', { id: logId });
+        if (isAdminActive()) {
+          await pushToGoogleSheetCloud('sample_delete_log', { id: logId });
+        } else if (target) {
+          await pushToGoogleSheetCloud('sample_upsert_logs', {
+            items: [{ ...target, deleted: 1 }],
+            kcs_pin_hash: pwHash
+          });
+        }
       }
     }
 
@@ -1590,6 +1656,8 @@
     onEntryFieldChanged,
     saveEntryModal,
     deleteLog,
+    closeDeleteConfirmModal,
+    confirmDeleteLog,
     openConfigModal,
     closeConfigModal,
     saveConfigModal,

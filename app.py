@@ -1498,7 +1498,7 @@ def upsert_sample_rack_logs(
 
 
 @app.delete("/api/sample-rack/logs/{log_id}")
-def delete_sample_rack_log(log_id: str, _admin: bool = Depends(verify_admin)):
+def delete_sample_rack_log(log_id: str, _role: str = Depends(verify_kcs_or_admin)):
     ensure_sample_rack_tables()
     conn = get_sample_db()
     try:

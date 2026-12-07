@@ -307,6 +307,28 @@ function doPost(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
 
+    if (action === 'sample_delete_log') {
+      if (!isKcsAuth) {
+        return ContentService
+          .createTextOutput(JSON.stringify({ status: 'error', message: 'Từ chối truy cập: Cần mở khóa PIN KCS/Xưởng hoặc Admin!' }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      const targetId = String(body.id || '').trim();
+      const logSheet = getOrCreateSampleLogSheet(ss);
+      const lVals = logSheet.getDataRange().getValues();
+      let deletedOk = false;
+      for (let i = 1; i < lVals.length; i++) {
+        if (String(lVals[i][0] || '').trim() === targetId) {
+          logSheet.getRange(i + 1, 11, 1, 2).setValues([[nowStr, 1]]);
+          deletedOk = true;
+          break;
+        }
+      }
+      return ContentService
+        .createTextOutput(JSON.stringify({ status: 'ok', deleted: deletedOk, message: deletedOk ? 'Đã xóa bản ghi lưu mẫu trên Google Sheet!' : 'Không tìm thấy bản ghi để xóa' }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (!isAdminAuth) {
       return ContentService
         .createTextOutput(JSON.stringify({ status: 'error', message: 'Từ chối truy cập: Mật khẩu Admin không hợp lệ!' }))
@@ -373,23 +395,6 @@ function doPost(e) {
       }
       return ContentService
         .createTextOutput(JSON.stringify({ status: 'ok', message: 'Đã lưu cấu hình giá lưu mẫu lên Google Sheet!' }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
-    if (action === 'sample_delete_log') {
-      const targetId = String(body.id || '').trim();
-      const logSheet = getOrCreateSampleLogSheet(ss);
-      const lVals = logSheet.getDataRange().getValues();
-      let deletedOk = false;
-      for (let i = 1; i < lVals.length; i++) {
-        if (String(lVals[i][0] || '').trim() === targetId) {
-          logSheet.getRange(i + 1, 11, 1, 2).setValues([[nowStr, 1]]);
-          deletedOk = true;
-          break;
-        }
-      }
-      return ContentService
-        .createTextOutput(JSON.stringify({ status: 'ok', deleted: deletedOk, message: deletedOk ? 'Đã xóa bản ghi lưu mẫu trên Google Sheet!' : 'Không tìm thấy bản ghi để xóa' }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 

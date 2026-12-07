@@ -1420,6 +1420,33 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL XÁC NHẬN XÓA BẢN GHI MẪU ==================== -->
+  <div class="modal-backdrop" id="sample-delete-confirm-modal" onclick="if(event.target===this) SampleRack.closeDeleteConfirmModal()">
+    <div class="modal-content" style="max-width:440px;">
+      <div class="modal-header" style="background:#991b1b;">
+        <div>
+          <h2 style="font-size:17px;">🗑️ Xác Nhận Xóa Bản Ghi Lưu Mẫu</h2>
+          <p style="font-size:12px; color:#fecaca;">Vui lòng nhập lại mật khẩu (PIN KCS hoặc Admin) để tránh xóa nhầm</p>
+        </div>
+        <button class="btn btn-outline btn-sm" style="background:transparent; color:#fff; border-color:rgba(255,255,255,0.4);" onclick="SampleRack.closeDeleteConfirmModal()">✖</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="sd-area-code" value="" />
+        <input type="hidden" id="sd-log-id" value="" />
+        <input type="hidden" id="sd-reopen-slot" value="0" />
+        <div id="sd-summary" style="padding:10px 12px; background:#fef2f2; border:1px solid #fecaca; border-radius:8px; color:#991b1b; font-size:13px; margin-bottom:12px;"></div>
+        <div class="form-group" style="margin-bottom:14px;">
+          <label>Nhập lại mật khẩu (PIN KCS / Admin) (*)</label>
+          <input type="password" id="sd-password-input" placeholder="Nhập mã PIN KCS hoặc mật khẩu Admin..." onkeydown="if(event.key==='Enter') SampleRack.confirmDeleteLog()" />
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:8px;">
+          <button class="btn btn-outline" onclick="SampleRack.closeDeleteConfirmModal()">Hủy</button>
+          <button class="btn btn-danger" onclick="SampleRack.confirmDeleteLog()">🗑️ Xác Nhận Xóa</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     /**
      * HỆ THỐNG CHẠY CHẾ ĐỘ KÉP (HYBRID DUAL-MODE):
