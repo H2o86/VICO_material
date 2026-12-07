@@ -164,7 +164,14 @@
               byDate[it.sample_date].add(it.shift);
             });
             const sortedDates = Object.keys(byDate).sort();
-            const pickDates = month ? sortedDates.slice(-2) : sortedDates.slice(-1);
+            let pickDates = [];
+            if (month) {
+              pickDates = sortedDates.slice(-3);
+            } else {
+              const maxCyc = slotEntries[sNum].reduce((mx, x) => Math.max(mx, Number(x.cycle_no) || 1), 1);
+              const cycDates = [...new Set(slotEntries[sNum].filter(x => (Number(x.cycle_no) || 1) === maxCyc).map(x => x.sample_date))].sort();
+              pickDates = cycDates.length ? cycDates : sortedDates.slice(-1);
+            }
             cellText = pickDates.map(d => {
               if (!includeShift) return fmtDayMonth(d);
               const shs = [...byDate[d]].sort().map(s => (s === 'CA1' ? 'C1' : 'C2')).join('+');
@@ -220,7 +227,7 @@
 
       for (let slot = 1; slot <= slotCount; slot++) {
         const r = ws.getRow(slot + 1);
-        r.height = 24;
+        let maxLinesInRow = 1;
         const c1 = r.getCell(1);
         c1.value = slot;
         c1.font = { name: 'Times New Roman', size: 11, bold: true };
@@ -231,11 +238,17 @@
         cycles.forEach((cyc, off) => {
           const cell = r.getCell(2 + off);
           const entries = cellMap[`${slot}__${cyc}`] || [];
-          cell.value = formatCellText(entries, true, includeShift);
+          const txt = formatCellText(entries, true, includeShift);
+          if (txt) {
+            const lineCnt = txt.split('\n').length;
+            if (lineCnt > maxLinesInRow) maxLinesInRow = lineCnt;
+          }
+          cell.value = txt;
           cell.font = { name: 'Times New Roman', size: 10 };
           cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
           cell.border = GRID_BORDER;
         });
+        r.height = maxLinesInRow > 1 ? Math.min(48, 16 + maxLinesInRow * 12) : 24;
       }
 
       ws.getColumn(1).width = 6;
@@ -324,7 +337,14 @@
               byDate[it.sample_date].add(it.shift);
             });
             const sortedDates = Object.keys(byDate).sort();
-            const pickDates = month ? sortedDates.slice(-2) : sortedDates.slice(-1);
+            let pickDates = [];
+            if (month) {
+              pickDates = sortedDates.slice(-3);
+            } else {
+              const maxCyc = slotEntries[sNum].reduce((mx, x) => Math.max(mx, Number(x.cycle_no) || 1), 1);
+              const cycDates = [...new Set(slotEntries[sNum].filter(x => (Number(x.cycle_no) || 1) === maxCyc).map(x => x.sample_date))].sort();
+              pickDates = cycDates.length ? cycDates : sortedDates.slice(-1);
+            }
             txt = pickDates.map(d => {
               if (!includeShift) return fmtDayMonth(d);
               const shs = [...byDate[d]].sort().map(s => (s === 'CA1' ? 'C1' : 'C2')).join('+');

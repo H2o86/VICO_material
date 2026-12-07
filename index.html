@@ -662,8 +662,58 @@
       .sample-entry-grid-2, .sample-entry-grid-3 { grid-template-columns: 1fr; gap: 10px; }
       .subview-bar { gap: 8px; }
       .subview-bar .pill { padding: 6px 10px; font-size: 12px; }
+      .slot-date-chip { font-size: 12px; padding: 2px 5px; }
     }
-      padding: 14px;
+    .slot-dates-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin: 3px 0;
+    }
+    .slot-date-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: #eff6ff;
+      border: 1px solid #93c5fd;
+      color: #0f172a;
+      font-weight: 800;
+      font-size: 13.5px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      line-height: 1.25;
+    }
+    .slot-date-chip.is-today-chip {
+      background: #dcfce7;
+      border-color: #4ade80;
+      color: #166534;
+    }
+    .slot-date-chip small {
+      font-size: 10px;
+      font-weight: 700;
+      color: #475569;
+    }
+    .slot-mode-box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #f0fdf4;
+      border: 1px solid #86efac;
+      margin-bottom: 12px;
+    }
+    .slot-mode-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 6px;
+    }
+    @media (max-width: 640px) {
+      .slot-mode-group { grid-template-columns: 1fr; }
+    }
+    .extra-date-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      margin-top: 6px;
     }
     .shift-radio-group {
       display: flex;
@@ -1239,10 +1289,28 @@
           <div class="form-group">
             <label>Ngày mẫu (*)</label>
             <input type="date" id="se-date" onchange="SampleRack.onEntryFieldChanged(true)" />
+            <div id="se-extra-dates"></div>
+            <button type="button" id="se-add-date-btn" class="btn btn-outline btn-sm" style="margin-top:6px; font-size:11.5px; padding:3px 9px;" onclick="SampleRack.addExtraDateInput()">
+              + Thêm ngày lưu chung ô
+            </button>
           </div>
           <div class="form-group">
             <label>Vị trí Số Ô (*)</label>
             <select id="se-slot" onchange="SampleRack.onEntryFieldChanged(true)"></select>
+          </div>
+        </div>
+
+        <div id="se-slot-mode-box" class="slot-mode-box" style="display:none;">
+          <label id="se-slot-mode-label" style="font-size:12.5px; font-weight:700; color:#166534; display:block;">Cách xử lý khi ô đã có mẫu:</label>
+          <div class="slot-mode-group">
+            <label class="shift-radio-opt" style="width:100%;">
+              <input type="radio" name="se-slot-mode" value="MERGE" onchange="SampleRack.onSlotModeChanged()" />
+              <span>📥 Để chung vào ô hiện tại (Giữ mẫu cũ)</span>
+            </label>
+            <label class="shift-radio-opt" style="width:100%;">
+              <input type="radio" name="se-slot-mode" value="REPLACE" onchange="SampleRack.onSlotModeChanged()" />
+              <span>🔄 Thay mẫu mới (Sang lượt tiếp)</span>
+            </label>
           </div>
         </div>
 

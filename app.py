@@ -1638,11 +1638,19 @@ def export_sample_rack_excel(
 
                 cell_text = ""
                 if s_num <= slot_count and slot_entries.get(s_num):
-                    # Nhóm theo ngày giảm dần hoặc tăng dần của lượt mới nhất
+                    # Nhóm theo ngày của lượt mới nhất (hỗ trợ nhiều ngày để chung 1 ô)
                     by_date = defaultdict(set)
                     for item in slot_entries[s_num]:
                         by_date[item["sample_date"]].add(item["shift"])
-                    latest_dates = sorted(by_date.keys())[-2:] if month_clean else [sorted(by_date.keys())[-1]]
+                    if month_clean:
+                        latest_dates = sorted(by_date.keys())[-3:]
+                    else:
+                        max_cyc = max(int(item.get("cycle_no") or 1) for item in slot_entries[s_num])
+                        latest_dates = sorted({
+                            item["sample_date"]
+                            for item in slot_entries[s_num]
+                            if int(item.get("cycle_no") or 1) == max_cyc
+                        }) or [sorted(by_date.keys())[-1]]
                     parts = []
                     for d_str in latest_dates:
                         shs = sorted(by_date[d_str])
@@ -1697,7 +1705,7 @@ def export_sample_rack_excel(
 
         for slot in range(1, slot_count + 1):
             r_idx = slot + 1
-            ws.row_dimensions[r_idx].height = 24
+            max_lines = 1
             c_idx_cell = ws.cell(row=r_idx, column=1, value=slot)
             c_idx_cell.font = Font(name="Times New Roman", size=11, bold=True)
             c_idx_cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -1714,10 +1722,12 @@ def export_sample_rack_excel(
                         by_d[e["sample_date"]].add(e["shift"])
                     parts = [_fmt_short_date(d_str) for d_str in sorted(by_d.keys())]
                     text = "\n".join(parts)
+                    max_lines = max(max_lines, len(parts))
                 cell = ws.cell(row=r_idx, column=col_i, value=text)
                 cell.font = Font(name="Times New Roman", size=10)
                 cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
                 cell.border = grid_border
+            ws.row_dimensions[r_idx].height = min(48, 16 + max_lines * 12) if max_lines > 1 else 24
 
         ws.column_dimensions["A"].width = 6
         for ci in range(2, total_cols + 1):

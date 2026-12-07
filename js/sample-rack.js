@@ -237,44 +237,60 @@
   }
 
   /**
-   * Tính trạng thái hiện tại trên từng ô của giá/khay
-   * Ô đang giữ mẫu có (sample_date lớn nhất, cycle_no lớn nhất) tại ô đó.
+   * Tính trạng thái hiện tại trên từng ô của giá/khay.
+   * Mỗi ô giữ toàn bộ các ngày thuộc lượt lớn nhất (maxCycle) của ô đó,
+   * cho phép 1 ô lưu chung 2 hoặc nhiều ngày trong cùng 1 lượt.
    */
   function getCurrentSlotHolders(areaCode) {
     const logs = getAreaLogs(areaCode);
-    const holders = {}; // slot_no -> { latestDate, cycleNo, ca1: log|null, ca2: log|null, historyCount }
+    const maxCycleBySlot = {};
     const countBySlot = {};
 
     logs.forEach(l => {
       countBySlot[l.slot_no] = (countBySlot[l.slot_no] || 0) + 1;
-      const cur = holders[l.slot_no];
-      if (!cur) {
+      const c = Number(l.cycle_no) || 1;
+      if (!maxCycleBySlot[l.slot_no] || c > maxCycleBySlot[l.slot_no]) {
+        maxCycleBySlot[l.slot_no] = c;
+      }
+    });
+
+    const holders = {};
+    logs.forEach(l => {
+      const c = Number(l.cycle_no) || 1;
+      if (c !== maxCycleBySlot[l.slot_no]) return;
+      if (!holders[l.slot_no]) {
         holders[l.slot_no] = {
+          cycleNo: c,
           latestDate: l.sample_date,
-          cycleNo: l.cycle_no,
-          ca1: l.shift === 'CA1' ? l : null,
-          ca2: l.shift === 'CA2' ? l : null,
-          historyCount: 0
+          dates: [],
+          byDate: {},
+          ca1: null,
+          ca2: null,
+          latestRecord: l,
+          historyCount: countBySlot[l.slot_no] || 0
         };
-      } else {
-        const cmpDate = l.sample_date.localeCompare(cur.latestDate);
-        if (cmpDate > 0 || (cmpDate === 0 && l.cycle_no > cur.cycleNo)) {
-          holders[l.slot_no] = {
-            latestDate: l.sample_date,
-            cycleNo: l.cycle_no,
-            ca1: l.shift === 'CA1' ? l : null,
-            ca2: l.shift === 'CA2' ? l : null,
-            historyCount: 0
-          };
-        } else if (cmpDate === 0 && l.cycle_no === cur.cycleNo) {
-          if (l.shift === 'CA1' && !cur.ca1) cur.ca1 = l;
-          if (l.shift === 'CA2' && !cur.ca2) cur.ca2 = l;
-        }
+      }
+      const h = holders[l.slot_no];
+      if (!h.byDate[l.sample_date]) {
+        h.byDate[l.sample_date] = { ca1: null, ca2: null, sample: l };
+        h.dates.push(l.sample_date);
+      }
+      if (l.shift === 'CA1' && !h.byDate[l.sample_date].ca1) h.byDate[l.sample_date].ca1 = l;
+      if (l.shift === 'CA2' && !h.byDate[l.sample_date].ca2) h.byDate[l.sample_date].ca2 = l;
+      if (l.sample_date.localeCompare(h.latestDate) > 0) {
+        h.latestDate = l.sample_date;
+        h.latestRecord = l;
       }
     });
 
     Object.keys(holders).forEach(s => {
-      holders[s].historyCount = countBySlot[s] || 0;
+      const h = holders[s];
+      h.dates.sort();
+      const latestDayObj = h.byDate[h.latestDate];
+      if (latestDayObj) {
+        h.ca1 = latestDayObj.ca1;
+        h.ca2 = latestDayObj.ca2;
+      }
     });
     return holders;
   }
@@ -282,7 +298,7 @@
   function isLogCurrentlyOnRack(logItem, holders) {
     const h = holders[logItem.slot_no];
     if (!h) return false;
-    return h.latestDate === logItem.sample_date && h.cycleNo === logItem.cycle_no;
+    return Number(logItem.cycle_no || 1) === Number(h.cycleNo);
   }
 
   function getSuggestedNextEntry(areaCode, targetDate = todayIso()) {
@@ -626,10 +642,50 @@
     for (let s = 1; s <= slotCount; s++) {
       const h = holders[s] || null;
       const isHighlight = Number(ui.highlightSlot) === s;
-      const isToday = h && h.latestDate === today;
+      const isToday = h && h.dates.includes(today);
       const ca1Done = h && !!h.ca1;
       const ca2Done = h && !!h.ca2;
-      const sampleMeta = (h && (h.ca2 || h.ca1)) ? (h.ca2 || h.ca1) : null;
+      const sampleMeta = (h && (h.ca2 || h.ca1 || h.latestRecord)) ? (h.ca2 || h.ca1 || h.latestRecord) : null;
+      const isMultiDate = h && h.dates.length > 1;
+
+      let dateBodyHtml = '';
+      if (!h) {
+        dateBodyHtml = `
+          <div class="slot-date">—</div>
+          <div class="slot-date-full">Chưa có mẫu</div>
+        `;
+      } else if (!isMultiDate) {
+        dateBodyHtml = `
+          <div class="slot-date">${fmtDayMonthVi(h.latestDate)}</div>
+          <div class="slot-date-full">${fmtDateVi(h.latestDate)}</div>
+          ${useShift ? `
+          <div class="slot-shifts">
+            <span class="shift-pill ${ca1Done ? 'done' : 'missing'}"><span class="shift-full">${ca1Done ? '✓ Ca 1' : '○ Ca 1'}</span><span class="shift-short">${ca1Done ? 'C1 ✓' : 'C1 ○'}</span></span>
+            <span class="shift-pill ${ca2Done ? 'done' : 'missing'}"><span class="shift-full">${ca2Done ? '✓ Ca 2' : '○ Ca 2'}</span><span class="shift-short">${ca2Done ? 'C2 ✓' : 'C2 ○'}</span></span>
+          </div>` : ''}
+        `;
+      } else {
+        const showDates = h.dates.length > 4 ? h.dates.slice(-3) : h.dates;
+        const hiddenCnt = h.dates.length - showDates.length;
+        const chipsHtml = showDates.map(d => {
+          const dayObj = h.byDate[d];
+          let shLbl = '';
+          if (useShift && dayObj) {
+            const p = [];
+            if (dayObj.ca1) p.push('C1');
+            if (dayObj.ca2) p.push('C2');
+            if (p.length) shLbl = `<small>(${p.join('+')})</small>`;
+          }
+          return `<span class="slot-date-chip ${d === today ? 'is-today-chip' : ''}">${fmtDayMonthVi(d)}${shLbl}</span>`;
+        }).join('');
+        dateBodyHtml = `
+          <div class="slot-dates-list">
+            ${chipsHtml}
+            ${hiddenCnt > 0 ? `<span class="slot-date-chip">+${hiddenCnt} ngày</span>` : ''}
+          </div>
+          <div class="slot-date-full">${h.dates.length} ngày để chung ô</div>
+        `;
+      }
 
       cardsHtml += `
         <div id="rack-slot-${areaCode}-${s}"
@@ -639,13 +695,7 @@
             <span class="slot-num">Ô ${s}</span>
             <span class="slot-cycle">${h ? `L.${h.cycleNo}` : 'Trống'}</span>
           </div>
-          <div class="slot-date">${h ? fmtDayMonthVi(h.latestDate) : '—'}</div>
-          <div class="slot-date-full">${h ? fmtDateVi(h.latestDate) : 'Chưa có mẫu'}</div>
-          ${useShift ? `
-          <div class="slot-shifts">
-            <span class="shift-pill ${ca1Done ? 'done' : 'missing'}"><span class="shift-full">${ca1Done ? '✓ Ca 1' : '○ Ca 1'}</span><span class="shift-short">${ca1Done ? 'C1 ✓' : 'C1 ○'}</span></span>
-            <span class="shift-pill ${ca2Done ? 'done' : 'missing'}"><span class="shift-full">${ca2Done ? '✓ Ca 2' : '○ Ca 2'}</span><span class="shift-short">${ca2Done ? 'C2 ✓' : 'C2 ○'}</span></span>
-          </div>` : ''}
+          ${dateBodyHtml}
           <div class="slot-meta">
             ${sampleMeta && sampleMeta.heat_grade ? `<span class="slot-grade">${esc(sampleMeta.heat_grade)}</span>` : ''}
             ${h ? `<span class="slot-hist">${h.historyCount} bản ghi</span>` : ''}
@@ -700,7 +750,14 @@
               byDate[it.sample_date].add(it.shift);
             });
             const dates = Object.keys(byDate).sort();
-            const pick = mVal ? dates.slice(-2) : dates.slice(-1);
+            let pick = [];
+            if (mVal) {
+              pick = dates.slice(-3);
+            } else {
+              const maxCyc = slotEntries[sNum].reduce((mx, x) => Math.max(mx, Number(x.cycle_no) || 1), 1);
+              const cycDates = [...new Set(slotEntries[sNum].filter(x => (Number(x.cycle_no) || 1) === maxCyc).map(x => x.sample_date))].sort();
+              pick = cycDates.length ? cycDates : dates.slice(-1);
+            }
             cellHtml = pick.map(d => {
               if (!includeShift) return `<b>${fmtDayMonthVi(d)}</b>`;
               const shs = [...byDate[d]].sort().map(s => (s === 'CA1' ? 'C1' : 'C2')).join('+');
@@ -1014,7 +1071,11 @@
     slotSel.value = String(Math.min(slotCount, Math.max(1, Number(opts.slotNo) || 1)));
 
     document.getElementById('se-date').value = opts.sampleDate || todayIso();
-    document.getElementById('se-cycle').value = String(opts.cycleNo || suggestCycleForSlot(areaCode, Number(slotSel.value), document.getElementById('se-date').value));
+    const extraDatesBox = document.getElementById('se-extra-dates');
+    const addDateBtn = document.getElementById('se-add-date-btn');
+    if (extraDatesBox) extraDatesBox.innerHTML = '';
+    if (addDateBtn) addDateBtn.style.display = opts.editId ? 'none' : 'inline-flex';
+
     document.getElementById('se-heat').value = opts.heatGrade || '';
     document.getElementById('se-note').value = opts.note || '';
     document.getElementById('se-operator').value = opts.createdBy !== undefined
@@ -1028,7 +1089,7 @@
     if (modalSubEl) {
       modalSubEl.textContent = useShift
         ? 'Bắt buộc: Ngày mẫu, Số ô và Ca (Ca 1 / Ca 2 / Cả 2 ca)'
-        : 'Bắt buộc: Ngày mẫu và Số ô';
+        : 'Bắt buộc: Ngày mẫu và Số ô (Có thể lưu nhiều ngày chung 1 ô)';
     }
 
     const shiftVal = useShift ? (opts.shiftMode || 'BOTH') : 'CA1';
@@ -1041,8 +1102,92 @@
       setRadioShift(shiftVal);
     }
 
+    if (opts.editId) {
+      const modeBox = document.getElementById('se-slot-mode-box');
+      if (modeBox) modeBox.style.display = 'none';
+      document.getElementById('se-cycle').value = String(opts.cycleNo || 1);
+    } else {
+      syncSlotModeAndCycle(areaCode, Number(slotSel.value), document.getElementById('se-date').value, opts.cycleNo || null);
+    }
+
     updateEntryWarning();
     document.getElementById('sample-entry-modal').classList.add('open');
+  }
+
+  function addExtraDateInput(presetVal = '') {
+    const box = document.getElementById('se-extra-dates');
+    if (!box) return;
+    const row = document.createElement('div');
+    row.className = 'extra-date-row';
+    row.innerHTML = `
+      <input type="date" class="se-extra-date-inp" value="${esc(presetVal)}" onchange="SampleRack.onEntryFieldChanged(false)" />
+      <button type="button" class="btn btn-outline btn-sm" style="padding:4px 8px;" onclick="this.parentElement.remove(); SampleRack.onEntryFieldChanged(false);">✖</button>
+    `;
+    box.appendChild(row);
+  }
+
+  function setRadioSlotMode(val) {
+    document.querySelectorAll('input[name="se-slot-mode"]').forEach(r => {
+      r.checked = (r.value === val);
+    });
+  }
+
+  function getSelectedSlotMode() {
+    const checked = document.querySelector('input[name="se-slot-mode"]:checked');
+    return checked ? checked.value : 'REPLACE';
+  }
+
+  function syncSlotModeAndCycle(areaCode, slotNo, sampleDate, explicitCycle = null) {
+    const modeBox = document.getElementById('se-slot-mode-box');
+    const modeLbl = document.getElementById('se-slot-mode-label');
+    const holders = getCurrentSlotHolders(areaCode);
+    const h = holders[slotNo];
+
+    if (!h) {
+      if (modeBox) modeBox.style.display = 'none';
+      const logs = getAreaLogs(areaCode);
+      const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
+      document.getElementById('se-cycle').value = String(explicitCycle || maxCycle);
+      return;
+    }
+
+    const alreadySameDay = h.dates.includes(sampleDate);
+    if (alreadySameDay) {
+      if (modeBox) modeBox.style.display = 'none';
+      document.getElementById('se-cycle').value = String(explicitCycle || h.cycleNo);
+      return;
+    }
+
+    // Ô đang có mẫu của ngày khác -> cho chọn Để chung (cùng Lượt) hoặc Thay mẫu mới (Lượt + 1)
+    if (modeBox) modeBox.style.display = 'block';
+    if (modeLbl) {
+      const curDatesStr = h.dates.map(d => fmtDayMonthVi(d)).join(', ');
+      modeLbl.innerHTML = `Ô ${slotNo} hiện đang có mẫu ngày <b>${curDatesStr}</b> (Lượt ${h.cycleNo}):`;
+    }
+
+    let defaultMode = 'REPLACE';
+    if (explicitCycle && Number(explicitCycle) === Number(h.cycleNo)) {
+      defaultMode = 'MERGE';
+    } else if (sampleDate && h.latestDate) {
+      const diffDays = Math.abs((new Date(sampleDate) - new Date(h.latestDate)) / 86400000);
+      if (!isNaN(diffDays) && diffDays <= 7) defaultMode = 'MERGE';
+    }
+    setRadioSlotMode(defaultMode);
+    document.getElementById('se-cycle').value = String(
+      defaultMode === 'MERGE' ? h.cycleNo : (h.cycleNo + 1)
+    );
+  }
+
+  function onSlotModeChanged() {
+    const areaCode = document.getElementById('se-area-code').value;
+    const slotNo = Number(document.getElementById('se-slot').value);
+    const holders = getCurrentSlotHolders(areaCode);
+    const h = holders[slotNo];
+    if (h) {
+      const mode = getSelectedSlotMode();
+      document.getElementById('se-cycle').value = String(mode === 'MERGE' ? h.cycleNo : (h.cycleNo + 1));
+    }
+    updateEntryWarning();
   }
 
   function setRadioShift(val) {
@@ -1083,7 +1228,7 @@
     const sampleDate = document.getElementById('se-date').value;
     const editId = document.getElementById('se-edit-id').value;
     if (recomputeCycle && !editId && slotNo && sampleDate) {
-      document.getElementById('se-cycle').value = String(suggestCycleForSlot(areaCode, slotNo, sampleDate));
+      syncSlotModeAndCycle(areaCode, slotNo, sampleDate);
     }
     updateEntryWarning();
   }
@@ -1103,11 +1248,19 @@
     const sameDayOtherSlots = logs.filter(l => l.sample_date === sampleDate && l.slot_no !== slotNo && l.id !== editId);
     const msgs = [];
 
-    if (h && h.latestDate !== sampleDate) {
-      msgs.push(`⚠️ <b>Ô ${slotNo}</b> hiện đang giữ mẫu ngày <b>${fmtDateVi(h.latestDate)}</b> (Lượt ${h.cycleNo}). Khi lưu ngày <b>${fmtDateVi(sampleDate)}</b>, Ô ${slotNo} sẽ cập nhật sang mẫu mới và mẫu cũ vẫn giữ trong lịch sử.`);
-    } else if (h && h.latestDate === sampleDate) {
-      const has1 = !!h.ca1;
-      const has2 = !!h.ca2;
+    if (h && !h.dates.includes(sampleDate)) {
+      const modeBox = document.getElementById('se-slot-mode-box');
+      const isMerge = modeBox && modeBox.style.display !== 'none' && getSelectedSlotMode() === 'MERGE';
+      const curStr = h.dates.map(d => fmtDateVi(d)).join(', ');
+      if (isMerge) {
+        msgs.push(`📥 <b>Ô ${slotNo}</b> sẽ lưu chung thêm ngày <b>${fmtDateVi(sampleDate)}</b> cùng với mẫu <b>${curStr}</b> (cùng Lượt ${h.cycleNo}).`);
+      } else {
+        msgs.push(`🔄 <b>Ô ${slotNo}</b> hiện đang giữ mẫu ngày <b>${curStr}</b> (Lượt ${h.cycleNo}). Khi chọn "Thay mẫu mới", Ô ${slotNo} sẽ chuyển sang Lượt ${h.cycleNo + 1} (mẫu cũ vẫn giữ trong lịch sử).`);
+      }
+    } else if (h && h.dates.includes(sampleDate)) {
+      const dayObj = h.byDate[sampleDate] || {};
+      const has1 = !!dayObj.ca1;
+      const has2 = !!dayObj.ca2;
       if (useShift && ((shiftMode === 'CA2' && has1 && !has2) || (shiftMode === 'CA1' && !has1 && has2))) {
         msgs.push(`✅ <b>Ô ${slotNo}</b> ngày ${fmtDateVi(sampleDate)} đã có ${has1 ? 'Ca 1' : 'Ca 2'}. Bạn đang bổ sung ca còn lại vào cùng Lượt ${h.cycleNo}.`);
       } else if (!editId) {
@@ -1151,6 +1304,16 @@
     }
     if (createdBy) localStorage.setItem(OPERATOR_STORAGE_KEY, createdBy);
 
+    const allDates = [sampleDate];
+    if (!editId) {
+      document.querySelectorAll('.se-extra-date-inp').forEach(inp => {
+        const v = (inp.value || '').trim();
+        if (v && /^\d{4}-\d{2}-\d{2}$/.test(v) && !allDates.includes(v)) {
+          allDates.push(v);
+        }
+      });
+    }
+
     const useShift = areaUsesShift(areaCode);
     const shifts = !useShift
       ? ['CA1']
@@ -1159,20 +1322,25 @@
         : (shiftMode === 'BOTH' ? ['CA1', 'CA2'] : [shiftMode]);
 
     const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
-    const items = shifts.map(sh => ({
-      id: editId || `${areaCode}_${sampleDate.replace(/-/g, '')}_${slotNo}_${sh}`,
-      area_code: areaCode,
-      sample_date: sampleDate,
-      slot_no: slotNo,
-      shift: sh,
-      cycle_no: cycleNo,
-      heat_grade: heatGrade,
-      note,
-      created_by: createdBy,
-      created_at: nowStr,
-      updated_at: nowStr,
-      deleted: 0
-    }));
+    const items = [];
+    allDates.forEach(dStr => {
+      shifts.forEach(sh => {
+        items.push({
+          id: editId || `${areaCode}_${dStr.replace(/-/g, '')}_${slotNo}_${sh}`,
+          area_code: areaCode,
+          sample_date: dStr,
+          slot_no: slotNo,
+          shift: sh,
+          cycle_no: cycleNo,
+          heat_grade: heatGrade,
+          note,
+          created_by: createdBy,
+          created_at: nowStr,
+          updated_at: nowStr,
+          deleted: 0
+        });
+      });
+    });
 
     if (typeof BACKEND_MODE !== 'undefined' && BACKEND_MODE) {
       const headers = { 'Content-Type': 'application/json' };
@@ -1653,6 +1821,8 @@
     openEntryModal,
     openEditLogModal,
     closeEntryModal,
+    addExtraDateInput,
+    onSlotModeChanged,
     onEntryFieldChanged,
     saveEntryModal,
     deleteLog,
