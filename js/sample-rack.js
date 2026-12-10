@@ -38,6 +38,7 @@
 
   let isKcsUnlocked = false;
   let kcsToken = '';
+  let qrSheetMode = false;
 
   const STATE = {
     configs: {
@@ -59,7 +60,8 @@
         includeShift: true,
         highlightSlot: null,
         cycleStart: null,
-        viewCycle: null
+        viewCycle: null,
+        fitMobile: true
       },
       DUC1: {
         view: 'rack',
@@ -72,7 +74,8 @@
         includeShift: false,
         highlightSlot: null,
         cycleStart: null,
-        viewCycle: null
+        viewCycle: null,
+        fitMobile: true
       }
     }
   };
@@ -431,11 +434,283 @@
     }
   }
 
+  // ==================== CHẾ ĐỘ BẢNG GIẤY QR (GIỐNG EXCEL) ====================
+  function enterQrSheetMode(areaCode, shouldRender = true) {
+    qrSheetMode = true;
+    if (document.body) document.body.classList.add('qr-sheet-mode');
+    if (shouldRender && areaCode) renderArea(areaCode);
+  }
+
+  function exitQrSheetMode(areaCode) {
+    qrSheetMode = false;
+    if (document.body) document.body.classList.remove('qr-sheet-mode');
+    if (typeof window !== 'undefined' && window.history && window.history.replaceState) {
+      const u = new URL(window.location.href);
+      u.searchParams.set('mode', 'full');
+      window.history.replaceState(null, '', u.toString());
+    }
+    if (areaCode) renderArea(areaCode);
+  }
+
+  function toggleFitMobile(areaCode) {
+    STATE.ui[areaCode].fitMobile = !STATE.ui[areaCode].fitMobile;
+    renderArea(areaCode);
+  }
+
+  function switchQrArea(targetAreaCode) {
+    const tabId = targetAreaCode === 'DISA' ? 'tab-sample-disa' : 'tab-sample-duc1';
+    const btn = document.querySelector(`.nav-btn[data-tab="${tabId}"]`);
+    if (typeof switchTab === 'function') {
+      switchTab(tabId, btn, true);
+    } else {
+      renderArea(targetAreaCode);
+    }
+  }
+
+  function buildExcelLikeTableHtml(areaCode, cfg, logs, ui) {
+    const slotCount = Math.max(1, Number(cfg.slot_count) || (areaCode === 'DISA' ? 18 : 24));
+    const includeShift = areaUsesShift(areaCode) ? (ui.includeShift !== false) : false;
+    const today = todayIso();
+    const searchDate = (ui.traceDate || '').trim();
+    const fitCls = ui.fitMobile !== false ? 'fit-mobile' : 'zoom-wide';
+
+    if (areaCode === 'DISA') {
+      const colsPerRow = Math.max(1, Number(cfg.cols_per_row) || 6);
+      const mVal = ui.matrixMonth || '';
+      let filtered = logs;
+      let monthText = 'THÁNG ...../20...';
+      if (/^\d{4}-\d{2}$/.test(mVal)) {
+        const [yy, mm] = mVal.split('-');
+        monthText = `THÁNG ${mm}/${yy}`;
+        filtered = logs.filter(l => l.sample_date.startsWith(mVal));
+      } else {
+        const activeC = getActiveSheetCycle('DISA');
+        monthText = activeC > 1 ? `TỜ ${activeC} (HIỆN TẠI)` : 'MẪU ĐANG LƯU TRÊN KHAY';
+      }
+
+      const slotEntries = {};
+      filtered.forEach(l => {
+        if (!slotEntries[l.slot_no]) slotEntries[l.slot_no] = [];
+        slotEntries[l.slot_no].push(l);
+      });
+
+      let rowsHtml = '';
+      for (let startSlot = 1; startSlot <= slotCount; startSlot += colsPerRow) {
+        let ths = `<th style="width:${ui.fitMobile !== false ? '52px' : '105px'};">SỐ Ô</th>`;
+        let tds = `<th>MẪU<br/>NGÀY</th>`;
+        for (let off = 0; off < colsPerRow; off++) {
+          const sNum = startSlot + off;
+          ths += `<th>${sNum <= slotCount ? sNum : ''}</th>`;
+          let cellHtml = '';
+          let isHit = false;
+          let isTodayCell = false;
+          if (sNum <= slotCount && slotEntries[sNum] && slotEntries[sNum].length) {
+            const byDate = {};
+            slotEntries[sNum].forEach(it => {
+              if (!byDate[it.sample_date]) byDate[it.sample_date] = new Set();
+              byDate[it.sample_date].add(it.shift);
+            });
+            const dates = Object.keys(byDate).sort();
+            let pick = [];
+            if (mVal) {
+              pick = dates.slice(-3);
+            } else {
+              const maxCyc = slotEntries[sNum].reduce((mx, x) => Math.max(mx, Number(x.cycle_no) || 1), 1);
+              const cycDates = [...new Set(slotEntries[sNum].filter(x => (Number(x.cycle_no) || 1) === maxCyc).map(x => x.sample_date))].sort();
+              pick = cycDates.length ? cycDates : dates.slice(-1);
+            }
+            if (searchDate && pick.includes(searchDate)) isHit = true;
+            if (pick.includes(today)) isTodayCell = true;
+            cellHtml = pick.map(d => {
+              if (!includeShift) return `<b>${fmtDayMonthVi(d)}</b>`;
+              const shs = [...byDate[d]].sort().map(s => (s === 'CA1' ? 'C1' : 'C2')).join('+');
+              return `<b>${fmtDayMonthVi(d)}</b> <span style="font-size:10px; color:#334155;">(${shs})</span>`;
+            }).join('<br/>');
+          }
+          const cellCls = isHit ? 'excel-cell-hit' : (isTodayCell ? 'excel-cell-today' : '');
+          tds += `<td class="${cellCls}" ${sNum <= slotCount ? `onclick="SampleRack.openSlotModal('DISA', ${sNum})"` : ''}>${cellHtml || '<span style="color:#cbd5e1;">—</span>'}</td>`;
+        }
+        rowsHtml += `<tr>${ths}</tr><tr class="disa-date-row">${tds}</tr>`;
+      }
+
+      return `
+        <div class="excel-sheet-paper ${fitCls}">
+          <div style="text-align:center; font-size:16px; font-weight:700; margin-bottom:2px; text-transform:uppercase;">${esc(cfg.form_title)}</div>
+          <div style="text-align:center; font-size:13.5px; font-weight:700; margin-bottom:8px;">${esc(monthText)}</div>
+          <div class="table-wrap">
+            <table class="excel-tbl disa-excel"><tbody>${rowsHtml}</tbody></table>
+          </div>
+        </div>
+      `;
+    }
+
+    // DUC1: Đúng form xuất Excel A4 (Hàng 1 tiêu đề gộp, dưới là thẳng 1..24)
+    const numCycles = Math.max(1, Math.min(24, Number(cfg.cycles_per_page) || 8));
+    const maxCycle = Math.max(
+      getActiveSheetCycle('DUC1'),
+      logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1)
+    );
+    const startC = ui.cycleStart && Number(ui.cycleStart) >= 1
+      ? Number(ui.cycleStart)
+      : Math.max(1, maxCycle - numCycles + 1);
+    const cycles = Array.from({ length: numCycles }, (_, i) => startC + i);
+
+    const cellMap = {};
+    logs.forEach(l => {
+      const k = `${l.slot_no}__${Number(l.cycle_no) || 1}`;
+      if (!cellMap[k]) cellMap[k] = [];
+      cellMap[k].push(l);
+    });
+
+    let rowsHtml = '';
+    for (let slot = 1; slot <= slotCount; slot++) {
+      let colsHtml = `<td class="excel-slot-col" onclick="SampleRack.openSlotModal('DUC1', ${slot})">${slot}</td>`;
+      cycles.forEach(cyc => {
+        const entries = cellMap[`${slot}__${cyc}`] || [];
+        let txt = '';
+        let isHit = false;
+        let isTodayCell = false;
+        if (entries.length) {
+          const uniqueDates = [...new Set(entries.map(e => e.sample_date))].sort();
+          if (searchDate && uniqueDates.includes(searchDate)) isHit = true;
+          if (uniqueDates.includes(today)) isTodayCell = true;
+          txt = uniqueDates.map(d => fmtShortVi(d)).join('<br/>');
+        }
+        const cellCls = isHit ? 'excel-cell-hit' : (isTodayCell ? 'excel-cell-today' : '');
+        colsHtml += `<td class="${cellCls}" onclick="SampleRack.openSlotModal('DUC1', ${slot}, ${cyc})">${txt}</td>`;
+      });
+      rowsHtml += `<tr>${colsHtml}</tr>`;
+    }
+
+    return `
+      <div class="excel-sheet-paper ${fitCls}">
+        <div class="table-wrap">
+          <table class="excel-tbl duc1-excel">
+            <thead>
+              <tr><th colspan="${1 + numCycles}" class="excel-title-cell">${esc(cfg.form_title)}</th></tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderQrSheetView(areaCode, root) {
+    const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
+    const ui = STATE.ui[areaCode];
+    const logs = getAreaLogs(areaCode);
+    const activeCycle = getActiveSheetCycle(areaCode);
+    const suggestion = getSuggestedNextEntry(areaCode, todayIso());
+    const editable = canEditSamples();
+    const otherArea = areaCode === 'DISA' ? 'DUC1' : 'DISA';
+    const otherLabel = areaCode === 'DISA' ? 'Đúc 1' : 'DISA';
+
+    let searchHitHtml = '';
+    if (ui.traceDate) {
+      const hits = logs.filter(l => l.sample_date === ui.traceDate);
+      if (hits.length) {
+        const uniq = [];
+        const seen = new Set();
+        hits.forEach(h => {
+          const k = `${h.slot_no}_${h.cycle_no}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            uniq.push(h);
+          }
+        });
+        searchHitHtml = `
+          <div class="trace-box trace-found" style="margin-bottom:10px; padding:8px 10px; font-size:12.5px;">
+            🔎 Ngày <b>${fmtDateVi(ui.traceDate)}</b> đang nằm ở:
+            ${uniq.map(h => `<b>Ô ${h.slot_no}</b> (${Number(h.cycle_no || 1) === activeCycle ? 'Đang trên giá' : `Tờ ${h.cycle_no}`})`).join(', ')}
+            — <span style="color:#b45309;">Đã tô vàng ô trên bảng!</span>
+          </div>
+        `;
+      } else {
+        searchHitHtml = `
+          <div class="trace-box trace-empty" style="margin-bottom:10px; padding:8px 10px; font-size:12.5px;">
+            ⚠️ Không có mẫu nào vào ngày <b>${fmtDateVi(ui.traceDate)}</b> tại ${esc(cfg.area_name)}.
+          </div>
+        `;
+      }
+    }
+
+    const numCycles = Math.max(1, Number(cfg.cycles_per_page) || 8);
+    const maxCycle = Math.max(activeCycle, logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1));
+    const startC = ui.cycleStart && Number(ui.cycleStart) >= 1
+      ? Number(ui.cycleStart)
+      : Math.max(1, maxCycle - numCycles + 1);
+
+    const subNavHtml = areaCode === 'DISA'
+      ? `
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <input type="month" style="width:142px; padding:4px 8px; font-size:12.5px;" value="${esc(ui.matrixMonth || '')}" onchange="SampleRack.setFilter('DISA', 'matrixMonth', this.value)" />
+          <button class="btn btn-outline btn-sm" onclick="SampleRack.setFilter('DISA', 'matrixMonth', '')">Hiện tại</button>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; font-weight:600; color:var(--muted);">
+            <input type="checkbox" ${ui.includeShift ? 'checked' : ''} onchange="SampleRack.setFilter('DISA', 'includeShift', this.checked)" />
+            Hiện C1/C2
+          </label>
+        </div>
+      `
+      : `
+        <div style="display:flex; gap:5px; align-items:center; flex-wrap:wrap;">
+          <button class="btn btn-outline btn-sm" ${startC <= 1 ? 'disabled' : ''} onclick="SampleRack.shiftMatrixCycle('DUC1', -${numCycles})">◀ Cũ</button>
+          <button class="btn btn-outline btn-sm" onclick="SampleRack.shiftMatrixCycle('DUC1', 0)">Mới nhất</button>
+          <button class="btn btn-outline btn-sm" onclick="SampleRack.shiftMatrixCycle('DUC1', ${numCycles})">Sau ▶</button>
+          <button class="btn btn-outline btn-sm" onclick="SampleRack.toggleFitMobile('DUC1')">${ui.fitMobile !== false ? '🔍 Phóng to' : '📱 Vừa màn'}</button>
+        </div>
+      `;
+
+    root.innerHTML = `
+      <div class="qr-topbar">
+        <div class="qr-topbar-title">
+          <span style="background:#f59e0b; color:#0f172a; padding:2px 7px; border-radius:5px; font-size:12px;">VICO</span>
+          <span>${esc(cfg.area_name)} (${cfg.slot_count} ô)</span>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="btn btn-outline btn-sm" style="background:rgba(255,255,255,0.12); color:#fff; border-color:rgba(255,255,255,0.3);" onclick="SampleRack.switchQrArea('${otherArea}')">↔ ${otherLabel}</button>
+          <button class="btn btn-outline btn-sm" style="background:#f59e0b; color:#0f172a; border-color:#f59e0b;" onclick="SampleRack.exitQrSheetMode('${areaCode}')">☰ Mở đầy đủ</button>
+        </div>
+      </div>
+
+      <div class="qr-controls">
+        <div class="qr-controls-row">
+          <div style="display:flex; gap:6px; align-items:center; flex:1 1 200px;">
+            <span style="font-size:12px; font-weight:700; color:var(--muted); white-space:nowrap;">🔎 Tìm ngày:</span>
+            <input type="date" style="padding:5px 8px; font-size:13px;" value="${esc(ui.traceDate)}" onchange="SampleRack.setFilter('${areaCode}', 'traceDate', this.value)" />
+            ${ui.traceDate ? `<button class="btn btn-outline btn-sm" onclick="SampleRack.resetFilters('${areaCode}')">✖</button>` : ''}
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" onclick="SampleRack.syncNow('${areaCode}')" style="border-color:#16a34a; color:#15803d; background:#f0fdf4;">🔄 Làm mới</button>
+            ${!editable
+              ? `<button class="btn btn-primary btn-sm" onclick="SampleRack.openKcsLoginModal()">🔑 Nhập mẫu (PIN)</button>`
+              : `<button class="btn btn-accent btn-sm" onclick="SampleRack.openQuickEntry('${areaCode}')">➕ Nhập Ô ${suggestion.slotNo}</button>
+                 <button class="btn btn-outline btn-sm" onclick="SampleRack.openNewSheetModal('${areaCode}')" style="border-color:#d97706; color:#b45309;">📄 Tờ mới</button>`
+            }
+            <button class="btn btn-success btn-sm" onclick="SampleRack.exportExcel('${areaCode}')">📥 Excel</button>
+          </div>
+        </div>
+        <div class="qr-controls-row" style="border-top:1px dashed #e2e8f0; padding-top:6px;">
+          <span style="font-size:11.5px; color:var(--muted);">💡 Chạm vào ô bất kỳ để xem chi tiết / nhập mẫu</span>
+          ${subNavHtml}
+        </div>
+      </div>
+
+      ${searchHitHtml}
+      ${buildExcelLikeTableHtml(areaCode, cfg, logs, ui)}
+    `;
+  }
+
   // ==================== RENDER GIAO DIỆN 2 MENU ====================
   function renderArea(areaCode) {
     const containerId = areaCode === 'DISA' ? 'sample-disa-root' : 'sample-duc1-root';
     const root = document.getElementById(containerId);
     if (!root) return;
+
+    if (qrSheetMode) {
+      renderQrSheetView(areaCode, root);
+      return;
+    }
 
     const cfg = STATE.configs[areaCode] || DEFAULT_CONFIGS[areaCode];
     const ui = STATE.ui[areaCode];
@@ -528,6 +803,7 @@
                 : ''
               }
               <button class="btn btn-outline btn-sm" onclick="SampleRack.syncNow('${areaCode}')" style="border-color:#16a34a; color:#15803d; background:#f0fdf4;">🔄 Làm mới</button>
+              <button class="btn btn-outline btn-sm" onclick="SampleRack.enterQrSheetMode('${areaCode}', true)" style="border-color:#0284c7; color:#0369a1; background:#f0f9ff;">📄 Xem dạng QR</button>
               <button class="btn btn-outline btn-sm" onclick="SampleRack.openQrModal('${areaCode}')" style="border-color:#2563eb; color:#1d4ed8; background:#eff6ff;">📱 Mã QR Dán Xưởng</button>
               <button class="btn btn-success btn-sm" onclick="SampleRack.exportExcel('${areaCode}')">📥 Xuất Excel (${areaCode === 'DISA' ? 'A5' : 'A4'})</button>
               <button class="btn btn-primary btn-sm" onclick="SampleRack.printSheet('${areaCode}')">🖨️ In Form</button>
@@ -822,63 +1098,26 @@
       `;
     }
 
-    // DUC1 A4 Matrix
+    // DUC1 A4 Matrix (chuẩn mẫu xuất Excel A4)
     const numCycles = Math.max(1, Math.min(24, Number(cfg.cycles_per_page) || 8));
-    const maxCycle = logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1);
+    const maxCycle = Math.max(
+      getActiveSheetCycle('DUC1'),
+      logs.reduce((mx, l) => Math.max(mx, Number(l.cycle_no) || 1), 1)
+    );
     const startC = ui.cycleStart && Number(ui.cycleStart) >= 1
       ? Number(ui.cycleStart)
       : Math.max(1, maxCycle - numCycles + 1);
-    const cycles = Array.from({ length: numCycles }, (_, i) => startC + i);
-
-    const cellMap = {};
-    logs.forEach(l => {
-      const k = `${l.slot_no}__${Number(l.cycle_no) || 1}`;
-      if (!cellMap[k]) cellMap[k] = [];
-      cellMap[k].push(l);
-    });
-
-    let rowsHtml = '';
-    for (let slot = 1; slot <= slotCount; slot++) {
-      let colsHtml = `<td style="font-weight:800; text-align:center; background:#f8fafc; width:56px;">${slot}</td>`;
-      cycles.forEach(cyc => {
-        const entries = cellMap[`${slot}__${cyc}`] || [];
-        let txt = '';
-        if (entries.length) {
-          const byDate = {};
-          entries.forEach(e => {
-            if (!byDate[e.sample_date]) byDate[e.sample_date] = new Set();
-            byDate[e.sample_date].add(e.shift);
-          });
-          txt = Object.keys(byDate).sort().map(d => fmtShortVi(d)).join('<br/>');
-        }
-        colsHtml += `<td style="text-align:center; cursor:pointer;" onclick="SampleRack.openSlotModal('DUC1', ${slot}, ${cyc})">${txt}</td>`;
-      });
-      rowsHtml += `<tr>${colsHtml}</tr>`;
-    }
 
     return `
       <div class="card-title">
-        <span>📄 Biểu Mẫu Giấy Đúc 1 (Khổ A4 Dọc — Lượt ${startC} đến Lượt ${startC + numCycles - 1})</span>
+        <span>📄 Biểu Mẫu Giấy Đúc 1 (Khổ A4 Dọc — Chuẩn mẫu Excel, Lượt ${startC} đến ${startC + numCycles - 1})</span>
         <div style="display:flex; gap:6px; align-items:center;">
           <button class="btn btn-outline btn-sm" ${startC <= 1 ? 'disabled' : ''} onclick="SampleRack.shiftMatrixCycle('DUC1', -${numCycles})">◀ Lượt cũ hơn</button>
           <button class="btn btn-outline btn-sm" onclick="SampleRack.shiftMatrixCycle('DUC1', 0)">Lượt mới nhất</button>
           <button class="btn btn-outline btn-sm" onclick="SampleRack.shiftMatrixCycle('DUC1', ${numCycles})">Lượt sau ▶</button>
         </div>
       </div>
-      <div class="paper-preview-a4">
-        <div class="table-wrap">
-          <table class="matrix-table">
-            <thead>
-              <tr><th colspan="${1 + numCycles}" style="text-align:center; font-size:15px; background:#fff; border:2px solid #0f172a;">${esc(cfg.form_title)}</th></tr>
-              <tr>
-                <th style="text-align:center; width:56px;">Ô</th>
-                ${cycles.map(c => `<th style="text-align:center; font-size:11.5px; color:var(--muted);">Lượt ${c}</th>`).join('')}
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      </div>
+      ${buildExcelLikeTableHtml('DUC1', cfg, logs, { ...ui, fitMobile: false })}
     `;
   }
 
@@ -1782,7 +2021,7 @@
         <div class="title">${esc(cfg.form_title)}</div>
         <div class="area">${esc(cfg.area_name)} (${cfg.slot_count} Ô)</div>
         <img src="${qrSrc}" alt="QR Code" />
-        <div class="hint">📱 Quét mã QR bằng Camera / Zalo để xem vị trí ô lưu mẫu ngay (Không cần tài khoản)</div>
+        <div class="hint">📱 Quét mã QR để mở thẳng Bảng Lưu Mẫu (dạng bảng giấy Excel) ngay trên điện thoại — Không cần tài khoản</div>
         <div class="sub">${esc(link)}</div>
       </div>
     </body></html>`);
@@ -1947,6 +2186,10 @@
   global.SampleRack = {
     init,
     quickSyncFromGas,
+    enterQrSheetMode,
+    exitQrSheetMode,
+    toggleFitMobile,
+    switchQrArea,
     onTabOpen,
     onAdminStateChanged,
     applyCloudData,

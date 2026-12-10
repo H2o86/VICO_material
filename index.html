@@ -724,6 +724,136 @@
       align-items: center;
       margin-top: 6px;
     }
+
+    /* Chế độ Bảng Giấy khi quét mã QR (giống mẫu xuất Excel) */
+    body.qr-sheet-mode .topbar { display: none !important; }
+    body.qr-sheet-mode .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 8px 8px 28px;
+    }
+    .qr-topbar {
+      background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);
+      color: #fff;
+      border-radius: 10px;
+      padding: 9px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.16);
+    }
+    .qr-topbar-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    .qr-controls {
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .qr-controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .excel-sheet-paper {
+      font-family: "Times New Roman", Times, serif;
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      padding: 12px;
+      color: #000;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+    }
+    .excel-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      color: #000;
+    }
+    .excel-tbl th, .excel-tbl td {
+      border: 1.3px solid #000;
+      text-align: center;
+      vertical-align: middle;
+      padding: 5px 3px;
+      font-size: 12.5px;
+      line-height: 1.25;
+      word-break: break-word;
+      cursor: pointer;
+    }
+    .excel-tbl th.excel-title-cell {
+      border: 2px solid #000;
+      font-size: 16px;
+      font-weight: 700;
+      padding: 7px 6px;
+      text-transform: uppercase;
+      background: #fff;
+      cursor: default;
+    }
+    .excel-tbl td.excel-slot-col {
+      width: 38px;
+      font-weight: 700;
+      background: #f8fafc;
+      font-size: 13px;
+    }
+    .excel-tbl.disa-excel th {
+      background: #f1f5f9;
+      font-weight: 700;
+      height: 28px;
+    }
+    .excel-tbl.disa-excel tr.disa-date-row td {
+      height: 52px;
+      font-weight: 700;
+    }
+    .excel-cell-hit {
+      background: #fef08a !important;
+      box-shadow: inset 0 0 0 2px #d97706;
+      font-weight: 700;
+    }
+    .excel-cell-today {
+      background: #ecfdf5;
+    }
+    .excel-sheet-paper.zoom-wide .table-wrap { overflow-x: auto; }
+    .excel-sheet-paper.zoom-wide .excel-tbl { min-width: 640px; }
+    @media (max-width: 640px) {
+      .excel-sheet-paper { padding: 7px 5px; }
+      .excel-sheet-paper.fit-mobile .excel-tbl { min-width: 0; width: 100%; }
+      .excel-sheet-paper.fit-mobile .excel-tbl th.excel-title-cell { font-size: 13px; padding: 5px 4px; }
+      .excel-sheet-paper.fit-mobile .excel-tbl.duc1-excel th,
+      .excel-sheet-paper.fit-mobile .excel-tbl.duc1-excel td {
+        font-size: 9.5px;
+        padding: 4px 1px;
+        height: 24px;
+      }
+      .excel-sheet-paper.fit-mobile .excel-tbl.duc1-excel td.excel-slot-col {
+        width: 24px;
+        font-size: 10.5px;
+      }
+      .excel-sheet-paper.fit-mobile .excel-tbl.disa-excel th,
+      .excel-sheet-paper.fit-mobile .excel-tbl.disa-excel td {
+        font-size: 10.5px;
+        padding: 4px 2px;
+      }
+      .excel-sheet-paper.zoom-wide .excel-tbl.duc1-excel td.excel-slot-col {
+        position: sticky;
+        left: 0;
+        z-index: 2;
+        background: #f8fafc;
+      }
+    }
     .shift-radio-group {
       display: flex;
       gap: 8px;
@@ -2341,11 +2471,17 @@
     async function initApp() {
       const requestedTab = getRequestedInitialTab();
       const isSampleDeepLink = requestedTab === 'tab-sample-disa' || requestedTab === 'tab-sample-duc1';
+      const urlParams = new URLSearchParams(window.location.search);
+      const forceFullMode = (urlParams.get('mode') || '').toLowerCase() === 'full';
 
       restoreAdminSession();
 
-      // Nếu quét mã QR mở thẳng DISA hoặc Đúc 1: hiển thị & đồng bộ ngay không cần chờ tải 40.167 mác thép
+      // Nếu quét mã QR mở thẳng DISA hoặc Đúc 1: vào thẳng Chế độ Bảng Giấy (như Excel) & đồng bộ ngay
       if (isSampleDeepLink) {
+        const areaCode = requestedTab === 'tab-sample-disa' ? 'DISA' : 'DUC1';
+        if (!forceFullMode && window.SampleRack && typeof window.SampleRack.enterQrSheetMode === 'function') {
+          window.SampleRack.enterQrSheetMode(areaCode, false);
+        }
         const targetBtn = document.querySelector(`.nav-btn[data-tab="${requestedTab}"]`);
         switchTab(requestedTab, targetBtn, false);
         if (window.SampleRack && typeof window.SampleRack.init === 'function') {
