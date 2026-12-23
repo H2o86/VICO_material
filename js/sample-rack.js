@@ -56,7 +56,7 @@
         traceSlot: '',
         traceShift: '',
         traceQ: '',
-        matrixMonth: new Date().toISOString().slice(0, 7),
+        matrixMonth: '',
         includeShift: true,
         highlightSlot: null,
         cycleStart: null,
